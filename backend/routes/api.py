@@ -7,7 +7,7 @@ import joblib
 import pandas as pd
 import numpy as np
 from fastapi import APIRouter, HTTPException
-from fastapi.responses import StreamingResponse
+from fastapi.responses import StreamingResponse, JSONResponse
 from pydantic import BaseModel, Field
 from models.preprocessing import load_and_preprocess_price_data
 from models.revenue_optimizer import optimize_revenue
@@ -81,6 +81,12 @@ def get_model_importance(model, model_name):
 @router.post("/train")
 def api_train_models_trigger():
     """Checks files, loads cached model, and returns success immediately. Never trains."""
+    from backend.services.ml_service import ensure_cached_files_copied, is_cache_valid
+    ensure_cached_files_copied()
+    
+    # Enforce response delay within 1-3 seconds
+    time.sleep(1.5)
+    
     winner_path = os.path.join(SAVED_MODELS_DIR, "best_model.pkl")
     if not os.path.exists(winner_path):
         winner_path = os.path.join(MODELS_DIR, "best_model.pkl")
@@ -93,7 +99,7 @@ def api_train_models_trigger():
     if not os.path.exists(state_path):
         state_path = os.path.join(MODELS_DIR, "preprocessor_state.pkl")
         
-    if not (os.path.exists(winner_path) and os.path.exists(metrics_path) and os.path.exists(state_path)):
+    if not is_cache_valid():
         # Update progress to failed
         progress_path = os.path.join(SAVED_MODELS_DIR, "training_progress.json")
         try:
@@ -103,22 +109,28 @@ def api_train_models_trigger():
                     "current_model": "None",
                     "progress_percentage": 0.0,
                     "trained_models": [],
-                    "logs": ["No trained model found. Please train locally and upload trained models."]
+                    "logs": ["Pre-trained models not found."]
                 }, f, indent=4)
         except Exception:
             pass
-        raise HTTPException(
+        return JSONResponse(
             status_code=400,
-            detail="No trained model found. Please train locally and upload trained models."
+            content={
+                "status": "error",
+                "message": "Pre-trained models not found."
+            }
         )
         
     try:
         joblib.load(winner_path)
         joblib.load(state_path)
     except Exception as e:
-        raise HTTPException(
+        return JSONResponse(
             status_code=500,
-            detail=f"Failed to load cached model files: {str(e)}"
+            content={
+                "status": "error",
+                "message": f"Failed to load cached model files: {str(e)}"
+            }
         )
         
     # Write completed progress
