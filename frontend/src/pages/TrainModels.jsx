@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { Cpu, Play, Award, Clock, Zap, CheckCircle2, AlertTriangle, Layers, Terminal } from 'lucide-react';
+import { getApiUrl } from '../config';
 
 const TrainModels = ({ onRetrainSuccess, showToast }) => {
   const [trainingMode, setTrainingMode] = useState('compare'); // 'single', 'compare'
@@ -46,7 +47,7 @@ const TrainModels = ({ onRetrainSuccess, showToast }) => {
     if (pollingActive) {
       intervalId = setInterval(async () => {
         try {
-          const res = await fetch('http://localhost:8000/api/train/status');
+          const res = await fetch(getApiUrl('/api/train/status'));
           if (res.ok) {
             const data = await res.json();
             setTrainingState(data);
@@ -73,7 +74,7 @@ const TrainModels = ({ onRetrainSuccess, showToast }) => {
   useEffect(() => {
     const checkCurrentStatus = async () => {
       try {
-        const res = await fetch('http://localhost:8000/api/train/status');
+        const res = await fetch(getApiUrl('/api/train/status'));
         if (res.ok) {
           const data = await res.json();
           setTrainingState(data);
@@ -93,7 +94,7 @@ const TrainModels = ({ onRetrainSuccess, showToast }) => {
   const fetchLeaderboard = async () => {
     setLoadingLeaderboard(true);
     try {
-      const res = await fetch('http://localhost:8000/api/metrics');
+      const res = await fetch(getApiUrl('/api/metrics'));
       if (res.ok) {
         const data = await res.json();
         const formatted = Object.entries(data).map(([name, m]) => ({
@@ -137,7 +138,7 @@ const TrainModels = ({ onRetrainSuccess, showToast }) => {
         selected_model: trainingMode === 'single' ? selectedModel : ''
       };
       
-      const res = await fetch('http://localhost:8000/api/train', {
+      const res = await fetch(getApiUrl('/api/train'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body)

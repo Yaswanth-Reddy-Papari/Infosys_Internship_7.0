@@ -129,3 +129,48 @@ Ensure you have Python 3.9+ and Node.js v16+ installed.
 ### 3. Metrics Comparison
 * **Endpoint**: `GET /metrics`
 * **Description**: Returns metrics comparisons for all models without retraining.
+
+---
+
+## ☁️ Unified Deployment on Render
+
+This project is configured to run as a single unified application on Render, serving the built React frontend directly from the FastAPI backend at a single URL.
+
+### Local Production Build & Run (Dry-run)
+
+To test the unified production app locally:
+
+1. **Build the Frontend**:
+   ```bash
+   cd frontend
+   npm install
+   npm run build
+   cd ..
+   ```
+   This generates the production bundle in `frontend/dist/`.
+
+2. **Run the Backend**:
+   ```bash
+   pip install -r requirements.txt
+   python -m uvicorn backend.main:app --reload
+   ```
+   Now, navigate to [http://localhost:8000](http://localhost:8000) in your web browser. The entire React frontend is served by FastAPI, and all API calls automatically resolve to relative URLs on the same port.
+
+### Render Cloud Deployment Instructions
+
+1. **Create a Blueprint Web Service**:
+   - Push this repository to GitHub or GitLab.
+   - Connect your Render account to your Git provider.
+   - Click **New +** and select **Blueprint**.
+   - Select this repository. Render will automatically parse the `render.yaml` configuration.
+
+2. **Automatic Build & Start**:
+   The `render.yaml` defines the environment instructions:
+   - **Build Command**: Installs Python dependencies, navigates to the frontend folder, installs node modules, and builds the frontend React static bundle.
+     `pip install -r requirements.txt && cd frontend && npm install && npm run build`
+   - **Start Command**: Runs the FastAPI backend server using Uvicorn, binding to the host and port environment variables.
+     `uvicorn backend.main:app --host 0.0.0.0 --port $PORT`
+
+3. **Dynamic API Configuration**:
+   - The production build automatically detects that `VITE_API_URL` is empty, causing the frontend to use relative URLs (e.g., `/api/...`), which route directly to the backend on the same origin.
+   - To point to a different API backend in production, configure the `VITE_API_URL` environment variable in the Render Dashboard.

@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
 import { Sparkles, TrendingUp, DollarSign, Cpu, Calculator, RefreshCw } from 'lucide-react';
+import { getApiUrl } from '../config';
 
 const RevenueOptimizer = ({ categories }) => {
   const [formData, setFormData] = useState({
@@ -42,7 +43,7 @@ const RevenueOptimizer = ({ categories }) => {
     }
 
     try {
-      const response = await fetch('http://localhost:8000/optimize-revenue', {
+      const response = await fetch(getApiUrl('/optimize-revenue'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

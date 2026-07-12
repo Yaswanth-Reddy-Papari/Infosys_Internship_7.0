@@ -1,6 +1,8 @@
 import os
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
+from fastapi.responses import FileResponse
 
 # Import refactored routes
 from backend.routes import pricing, training, performance, demand, analytics
@@ -27,8 +29,18 @@ app.include_router(performance.router)
 app.include_router(demand.router)
 app.include_router(analytics.router)
 
+BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+FRONTEND_DIR = os.path.join(BASE_DIR, "frontend", "dist")
+assets_path = os.path.join(FRONTEND_DIR, "assets")
+
+if os.path.exists(assets_path):
+    app.mount("/assets", StaticFiles(directory=assets_path), name="assets")
+
 @app.get("/")
-def read_root():
+def serve_index():
+    index_path = os.path.join(FRONTEND_DIR, "index.html")
+    if os.path.exists(index_path):
+        return FileResponse(index_path)
     return {
         "project": "PricePilot AI - Dynamic Pricing Optimization & Revenue Intelligence System",
         "status": "online",
@@ -67,4 +79,23 @@ def train_models_compat():
             "status": "failed",
             "message": f"Training pipeline failed: {str(e)}"
         }
+
+@app.get("/{catchall:path}")
+def serve_react_app(catchall: str):
+    # Check if a file exists in frontend/dist (like favicon.svg, icons.svg)
+    file_path = os.path.join(FRONTEND_DIR, catchall)
+    if os.path.isfile(file_path):
+        return FileResponse(file_path)
+    
+    # Fallback to index.html
+    index_path = os.path.join(FRONTEND_DIR, "index.html")
+    if os.path.exists(index_path):
+        return FileResponse(index_path)
+    
+    return {
+        "project": "PricePilot AI - Dynamic Pricing Optimization & Revenue Intelligence System",
+        "status": "online",
+        "version": "3.0.0",
+        "path": catchall
+    }
 

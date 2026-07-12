@@ -5,6 +5,7 @@ import {
   HelpCircle, ThumbsUp, ShoppingBag, ArrowRightLeft, BadgePercent,
   Sliders, Info, HelpCircle as HelpIcon
 } from 'lucide-react';
+import { getApiUrl } from '../config';
 
 const Predictor = ({ categories = [], dashboardStats, showToast }) => {
   const [predictionMode, setPredictionMode] = useState('best'); // 'best', 'single'
@@ -132,7 +133,7 @@ const Predictor = ({ categories = [], dashboardStats, showToast }) => {
     setSelectedProduct(null);
     setResult(null);
     try {
-      const res = await fetch(`http://localhost:8000/api/products/search?category=${encodeURIComponent(categoryEnglish)}`);
+      const res = await fetch(getApiUrl(`/api/products/search?category=${encodeURIComponent(categoryEnglish)}`));
       if (res.ok) {
         const data = await res.json();
         setCategoryProducts(data);
@@ -246,7 +247,7 @@ const Predictor = ({ categories = [], dashboardStats, showToast }) => {
     const finalMode = comparePrediction ? 'compare' : predictionMode;
 
     try {
-      const response = await fetch('http://localhost:8000/api/predict', {
+      const response = await fetch(getApiUrl('/api/predict'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -302,7 +303,7 @@ const Predictor = ({ categories = [], dashboardStats, showToast }) => {
       queryParams.append("product_id", selectedProduct.product_id);
       queryParams.append("product_name", selectedProduct.product_name);
     }
-    window.open(`http://localhost:8000/api/download?${queryParams.toString()}`, '_blank');
+    window.open(getApiUrl(`/api/download?${queryParams.toString()}`), '_blank');
   };
 
   const activeCategoryStyle = getCategoryStyles(formData.category);
