@@ -9,3 +9,4 @@ catboost
 lightgbm
 reportlab
 aiofiles
+python-multipart
