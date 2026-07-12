@@ -50,51 +50,36 @@ def serve_index():
 # Endpoint for training on main.py for backward compatibility and easy trigger
 @app.post("/train")
 def train_models_compat():
-    """Trigger training pipeline for all models (backward compatibility endpoint) with hash checks to prevent redundant training."""
-    from backend.services.ml_service import train_compare_all_logic, compute_dataset_hash
+    """Trigger training pipeline check for all models (compatibility endpoint)."""
+    from backend.services.ml_service import is_cache_valid, load_cached_models, train_compare_all_logic
     from models.demand_forecasting import train_demand_model, load_cached_demand_resources
+    from backend.utils.metrics_tracker import load_metrics_file
     import json
     
-    hash_path = os.path.join(BASE_DIR, "trained_models", "dataset_hash.json")
-    winner_path = os.path.join(BASE_DIR, "trained_models", "winner.pkl")
-    metrics_path = os.path.join(BASE_DIR, "trained_models", "metrics.json")
-    state_path = os.path.join(BASE_DIR, "trained_models", "preprocessor_state.pkl")
-    
-    current_hash = compute_dataset_hash()
-    cached_hash = ""
-    if os.path.exists(hash_path):
-        try:
-            with open(hash_path, "r") as f:
-                cached_hash = json.load(f).get("hash", "")
-        except Exception:
-            pass
-            
-    cache_exists = os.path.exists(winner_path) and os.path.exists(metrics_path) and os.path.exists(state_path)
-    
     try:
-        if cache_exists and current_hash != "" and cached_hash == current_hash:
-            # Skip training, read existing metrics
-            from backend.utils.metrics_tracker import load_metrics_file
-            metrics_data = load_metrics_file()
-            price_results = metrics_data["models"]
+        # Check if cache is valid
+        if is_cache_valid():
+            # Load cache instantly
+            cached = load_cached_models()
+            metrics_data = cached.get("metrics", load_metrics_file())
+            best_price_model = metrics_data.get("dashboard_stats", {}).get("best_model", "XGBoost Regressor")
+            best_price_r2 = metrics_data.get("dashboard_stats", {}).get("r2_score", 0.8228)
             
-            # Load demand stats
-            _, _, demand_stats = load_cached_demand_resources()
-            
-            best_price_model = metrics_data["dashboard_stats"]["best_model"]
-            best_price_r2 = metrics_data["dashboard_stats"]["r2_score"]
-            demand_r2 = demand_stats["metrics"]["R2 Score"]
+            try:
+                _, _, demand_stats = load_cached_demand_resources()
+                demand_r2 = demand_stats["metrics"]["R2 Score"]
+            except Exception:
+                # If demand model is missing, train it once
+                _, demand_stats = train_demand_model()
+                demand_r2 = demand_stats["metrics"]["R2 Score"]
         else:
-            # Perform training
-            price_results = train_compare_all_logic()
+            # Hash changed or winner.pkl missing. Run training
+            train_compare_all_logic()
             _, demand_stats = train_demand_model()
             
-            best_price_model = "XGBoost Regressor"
-            best_price_r2 = 0.8228
-            for name, metrics in price_results.items():
-                if metrics.get("Winner"):
-                    best_price_model = name
-                    best_price_r2 = metrics["R2 Score"]
+            metrics_data = load_metrics_file()
+            best_price_model = metrics_data["dashboard_stats"]["best_model"]
+            best_price_r2 = metrics_data["dashboard_stats"]["r2_score"]
             demand_r2 = demand_stats["metrics"]["R2 Score"]
             
         return {
@@ -109,7 +94,7 @@ def train_models_compat():
         traceback.print_exc()
         return {
             "status": "failed",
-            "message": f"Training pipeline failed: {str(e)}"
+            "message": f"Training check failed: {str(e)}"
         }
 
 @app.get("/{catchall:path}")
