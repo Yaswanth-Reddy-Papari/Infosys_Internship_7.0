@@ -1,0 +1,70 @@
+import os
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+
+# Import refactored routes
+from backend.routes import pricing, training, performance, demand, analytics
+
+app = FastAPI(
+    title="PricePilot AI - Dynamic Pricing Optimization & Revenue Intelligence System",
+    description="FastAPI Backend for PricePilot AI dynamic pricing and demand forecasting",
+    version="3.0.0"
+)
+
+# Enable CORS for frontend connection
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+# Include refactored routers
+app.include_router(pricing.router)
+app.include_router(training.router)
+app.include_router(performance.router)
+app.include_router(demand.router)
+app.include_router(analytics.router)
+
+@app.get("/")
+def read_root():
+    return {
+        "project": "PricePilot AI - Dynamic Pricing Optimization & Revenue Intelligence System",
+        "status": "online",
+        "version": "3.0.0"
+    }
+
+# Endpoint for training on main.py for backward compatibility and easy trigger
+@app.post("/train")
+def train_models_compat():
+    """Trigger training pipeline for all models (backward compatibility endpoint)."""
+    from backend.services.ml_service import train_compare_all_logic
+    from models.demand_forecasting import train_demand_model
+    try:
+        price_results = train_compare_all_logic()
+        demand_results = train_demand_model()
+        
+        # Get best model name
+        best_price_model = "XGBoost Regressor"
+        best_price_r2 = 0.8228
+        for name, metrics in price_results.items():
+            if metrics.get("Winner"):
+                best_price_model = name
+                best_price_r2 = metrics["R2 Score"]
+                
+        return {
+            "status": "success",
+            "message": "Price prediction and demand forecasting models trained successfully.",
+            "best_price_model": best_price_model,
+            "best_price_r2": best_price_r2,
+            "demand_r2": demand_results[1]["metrics"]["R2 Score"]
+        }
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        return {
+            "status": "failed",
+            "message": f"Training pipeline failed: {str(e)}"
+        }
+

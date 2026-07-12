@@ -1,0 +1,24 @@
+# Python
+__pycache__/
+*.pyc
+
+# Virtual environment
+venv/
+.env
+
+# Model files
+*.pkl
+
+# Generated model folders
+saved_models/
+trained_models/
+
+# Training logs
+catboost_info/
+
+# Large archives
+*.zip
+
+# OS
+.DS_Store
+Thumbs.db
