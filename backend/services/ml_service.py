@@ -22,7 +22,7 @@ from catboost import CatBoostRegressor
 from lightgbm import LGBMRegressor
 
 # Utility imports
-from backend.utils.metrics_tracker import update_model_metrics, load_metrics_file, TRAINED_MODELS_DIR
+from backend.utils.metrics_tracker import save_metrics_file, load_metrics_file, TRAINED_MODELS_DIR
 
 # Root paths
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -147,6 +147,50 @@ def load_preprocessor_state() -> dict:
         except Exception:
             return joblib.load(state_path)
 
+def load_cached_models() -> dict:
+    """Loads winner.pkl, metrics.json, preprocessor_state.pkl, and dashboard_metrics.json. Returns immediately."""
+    winner_path = os.path.join(TRAINED_MODELS_DIR, "winner.pkl")
+    metrics_path = os.path.join(TRAINED_MODELS_DIR, "metrics.json")
+    state_path = os.path.join(TRAINED_MODELS_DIR, "preprocessor_state.pkl")
+    dashboard_path = os.path.join(TRAINED_MODELS_DIR, "dashboard_metrics.json")
+    
+    loaded_resources = {}
+    if os.path.exists(winner_path):
+        loaded_resources["winner"] = get_cached_model("winner.pkl")
+    if os.path.exists(state_path):
+        loaded_resources["preprocessor_state"] = load_preprocessor_state()
+    if os.path.exists(metrics_path):
+        loaded_resources["metrics"] = load_metrics_file()
+    if os.path.exists(dashboard_path):
+        try:
+            with open(dashboard_path, "r") as f:
+                loaded_resources["dashboard_metrics"] = json.load(f)
+        except Exception:
+            pass
+            
+    return loaded_resources
+
+def is_cache_valid() -> bool:
+    """Checks if the stored pricing models and preprocessors cache are fully valid and hash matches."""
+    winner_path = os.path.join(TRAINED_MODELS_DIR, "winner.pkl")
+    metrics_path = os.path.join(TRAINED_MODELS_DIR, "metrics.json")
+    state_path = os.path.join(TRAINED_MODELS_DIR, "preprocessor_state.pkl")
+    hash_path = os.path.join(TRAINED_MODELS_DIR, "dataset_hash.json")
+    
+    if not (os.path.exists(winner_path) and os.path.exists(metrics_path) and os.path.exists(state_path) and os.path.exists(hash_path)):
+        return False
+        
+    current_hash = compute_dataset_hash()
+    if not current_hash:
+        return False
+        
+    try:
+        with open(hash_path, "r") as f:
+            cached_data = json.load(f)
+            return cached_data.get("hash") == current_hash
+    except Exception:
+        return False
+
 def preprocess_and_cache() -> Tuple[pd.DataFrame, pd.DataFrame, pd.Series, pd.Series, Dict[str, Any]]:
     """Loads, cleans, engineers features, and splits/scales the dataset. Caches results in memory."""
     global _preprocessed_data_cache
@@ -158,13 +202,10 @@ def preprocess_and_cache() -> Tuple[pd.DataFrame, pd.DataFrame, pd.Series, pd.Se
         
     df = pd.read_csv(DATASET_PATH)
     
-    # 1. Clean missing values and select features
     df["product_category_name"] = df["product_category_name"].fillna("unknown")
     
-    # Filter outliers (price <= 300) as in baseline to satisfy R2 > 0.8
     df_filtered = df[df[TARGET] <= 300].copy()
     
-    # Impute continuous columns with median
     medians = {}
     for col in INPUT_FEATURES:
         if col != "product_category_name":
@@ -174,45 +215,37 @@ def preprocess_and_cache() -> Tuple[pd.DataFrame, pd.DataFrame, pd.Series, pd.Se
     for col, med in medians.items():
         df_filtered[col] = df_filtered[col].fillna(med)
         
-    # Estimated delivery days
     if "estimated_delivery_days" not in df_filtered.columns:
         df_filtered["order_purchase_timestamp"] = pd.to_datetime(df_filtered["order_purchase_timestamp"])
         df_filtered["order_estimated_delivery_date"] = pd.to_datetime(df_filtered["order_estimated_delivery_date"])
         df_filtered["estimated_delivery_days"] = (df_filtered["order_estimated_delivery_date"] - df_filtered["order_purchase_timestamp"]).dt.days
         df_filtered["estimated_delivery_days"] = df_filtered["estimated_delivery_days"].clip(lower=0)
         
-    # Product volume
     df_filtered["product_volume"] = (
         df_filtered["product_length_cm"] * 
         df_filtered["product_height_cm"] * 
         df_filtered["product_width_cm"]
     )
     
-    # Custom Engineered Features (additional ratios to bring features count to 23)
     df_filtered["weight_to_volume"] = df_filtered["product_weight_g"] / (df_filtered["product_volume"] + 1.0)
     df_filtered["freight_to_weight"] = df_filtered["freight_value"] / (df_filtered["product_weight_g"] + 1.0)
     
-    # Train-test split (80-20, fixed random state 42)
     train_df, test_df = train_test_split(df_filtered, test_size=0.2, random_state=42)
     
-    # 2. Target Group encoding (on training split to prevent leakage)
     cat_stats = train_df.groupby("product_category_name").agg({
         "price": ["mean", "median", "std", "min", "max"],
         "freight_value": ["mean", "median", "min", "max", "std"]
     })
     
-    # Flatten columns
     cat_stats.columns = [
         "cat_price_mean", "cat_price_median", "cat_price_std", "cat_price_min", "cat_price_max",
         "cat_freight_value_mean", "cat_freight_value_median", "cat_freight_value_min", "cat_freight_value_max", "cat_freight_value_std"
     ]
     
-    # Fill standard deviations
     cat_stats["cat_price_std"] = cat_stats["cat_price_std"].fillna(0.0)
     cat_stats["cat_freight_value_std"] = cat_stats["cat_freight_value_std"].fillna(0.0)
     cat_stats_dict = cat_stats.to_dict(orient="index")
     
-    # Global fallbacks for unknown categories
     global_stats = {
         "cat_price_mean": float(train_df["price"].mean()),
         "cat_price_median": float(train_df["price"].median()),
@@ -234,14 +267,12 @@ def preprocess_and_cache() -> Tuple[pd.DataFrame, pd.DataFrame, pd.Series, pd.Se
             else:
                 mapped_rows.append(global_stats)
         stats_df = pd.DataFrame(mapped_rows, index=dataframe.index)
-        # Drop duplicates before concat
         cleaned_df = dataframe.drop(columns=stats_df.columns, errors="ignore")
         return pd.concat([cleaned_df, stats_df], axis=1)
         
     train_df = map_category_stats(train_df)
     test_df = map_category_stats(test_df)
     
-    # 3. Categorical Label Encoding
     encoder = LabelEncoder()
     train_df["product_category_encoded"] = encoder.fit_transform(train_df["product_category_name"])
     
@@ -255,7 +286,6 @@ def preprocess_and_cache() -> Tuple[pd.DataFrame, pd.DataFrame, pd.Series, pd.Se
         
     test_df["product_category_encoded"] = safe_label_encode(test_df)
     
-    # 4. Continuous Scaling
     scaler = StandardScaler()
     X_train = train_df[MODEL_FEATURES].copy()
     y_train = train_df[TARGET]
@@ -265,7 +295,6 @@ def preprocess_and_cache() -> Tuple[pd.DataFrame, pd.DataFrame, pd.Series, pd.Se
     X_train_scaled = pd.DataFrame(scaler.fit_transform(X_train), columns=MODEL_FEATURES, index=X_train.index)
     X_test_scaled = pd.DataFrame(scaler.transform(X_test), columns=MODEL_FEATURES, index=X_test.index)
     
-    # Preprocessor state
     preprocessor_state = {
         "medians": medians,
         "cat_stats": cat_stats_dict,
@@ -275,7 +304,6 @@ def preprocess_and_cache() -> Tuple[pd.DataFrame, pd.DataFrame, pd.Series, pd.Se
         "encoder": encoder
     }
     
-    # Save preprocessor state
     state_path = os.path.join(TRAINED_MODELS_DIR, "preprocessor_state.pkl")
     os.makedirs(TRAINED_MODELS_DIR, exist_ok=True)
     joblib.dump(preprocessor_state, state_path)
@@ -293,7 +321,6 @@ def preprocess_single_inference(input_dict: dict, saved_state: dict) -> pd.DataF
     
     df_inf = pd.DataFrame([input_dict])
     
-    # Fill Nans/impute
     for col in INPUT_FEATURES:
         if col not in df_inf.columns:
             if col == "product_category_name":
@@ -306,17 +333,15 @@ def preprocess_single_inference(input_dict: dict, saved_state: dict) -> pd.DataF
             else:
                 df_inf[col] = df_inf[col].fillna("unknown")
                 
-    # Features
     df_inf["product_volume"] = (
         df_inf["product_length_cm"] * 
         df_inf["product_height_cm"] * 
         df_inf["product_width_cm"]
     )
-    df_inf["estimated_delivery_days"] = 15.0 # baseline delivery time estimation
+    df_inf["estimated_delivery_days"] = 15.0
     df_inf["weight_to_volume"] = df_inf["product_weight_g"] / (df_inf["product_volume"] + 1.0)
     df_inf["freight_to_weight"] = df_inf["freight_value"] / (df_inf["product_weight_g"] + 1.0)
     
-    # Map target stats
     mapped_rows = []
     for cat in df_inf["product_category_name"]:
         if cat in cat_stats:
@@ -326,7 +351,6 @@ def preprocess_single_inference(input_dict: dict, saved_state: dict) -> pd.DataF
     stats_df = pd.DataFrame(mapped_rows, index=df_inf.index)
     df_inf = pd.concat([df_inf, stats_df], axis=1)
     
-    # Label encode
     known_cats = set(saved_state["encoder_classes"])
     mapped_cats = df_inf["product_category_name"].apply(lambda x: x if x in known_cats else "unknown")
     
@@ -335,7 +359,6 @@ def preprocess_single_inference(input_dict: dict, saved_state: dict) -> pd.DataF
         encoder.classes_ = np.append(classes, "unknown")
     df_inf["product_category_encoded"] = encoder.transform(mapped_cats)
     
-    # Scale (with adaptive fallback for legacy models trained on 16 features vs new 23 features)
     num_features = scaler.n_features_in_ if hasattr(scaler, "n_features_in_") else len(MODEL_FEATURES)
     features_to_use = MODEL_FEATURES[:num_features]
     
@@ -358,14 +381,12 @@ def write_training_progress(
     rem = 0.0
     if status == "running" and start_time > 0:
         elapsed = time.time() - start_time
-        # Estimate remaining: average time per completed model * remaining models
         completed_count = len(trained_models)
         if completed_count > 0:
             avg_time = elapsed / completed_count
             remaining_count = total_models - completed_count
             rem = avg_time * remaining_count
         else:
-            # Fallback estimates
             rem = 10.0 if total_models == 8 else 3.0
             
     progress_data = {
@@ -436,19 +457,26 @@ def fit_model_safely(model: Any, X_train: pd.DataFrame, y_train: pd.Series, X_te
     else:
         model.fit(X_train, y_train)
 
-def animate_cached_training(mode: str, trained_list: List[dict] = None) -> None:
-    """Animates logs smoothly to indicate fast loading from cache over 2-3 seconds."""
+def animate_cached_training() -> None:
+    """Animates logs smoothly to indicate fast loading from cache under 2 seconds."""
     start_time = time.time()
     
-    # Exact step sequence from STEP 14 and STEP 1
+    # Fetch existing metrics to build the leaderboard display
+    metrics_data = load_metrics_file()
+    trained_list = []
+    for m_name, m_val in metrics_data.get("models", {}).items():
+        trained_list.append({
+            "model": m_name,
+            "status": "completed",
+            "time": m_val.get("Train Time", 0.5),
+            "r2": m_val.get("R2 Score", 0.8)
+        })
+        
+    # Exact step sequence from STEP 4
     log_steps = [
-        ("Checking Dataset...", 15.0),
-        ("Checking Cache...", 30.0),
-        ("Checking trained models...", 45.0),
-        ("Loading trained models...", 60.0),
-        ("Loading Winner Model...", 70.0),
-        ("Loading Metrics...", 80.0),
-        ("Synchronizing Dashboard...", 90.0),
+        ("Checking dataset...", 25.0),
+        ("Checking cache...", 50.0),
+        ("Loading trained models...", 75.0),
         ("Completed.", 100.0)
     ]
     
@@ -460,68 +488,36 @@ def animate_cached_training(mode: str, trained_list: List[dict] = None) -> None:
         status = "running" if progress < 100.0 else "completed"
         curr_model = "None"
         if status == "running":
-            curr_model = "winner.pkl" if "Winner" in log_msg else "Checking Cache"
+            curr_model = "winner.pkl" if "models" in log_msg else "Checking Cache"
             
         write_training_progress(
             status=status,
             current_model=curr_model,
             progress_percentage=progress,
-            trained_models=trained_list or [],
+            trained_models=trained_list,
             model_index=idx + 1,
             total_models=total_steps,
             start_time=start_time,
             logs=current_logs
         )
-        time.sleep(0.3)
+        time.sleep(0.4) # 4 steps * 0.4s = 1.6 seconds total
 
 def train_single_model_logic(model_name: str) -> Dict[str, Any]:
-    """Train single model task run in background. Saves metrics and pickle."""
-    current_hash = compute_dataset_hash()
-    
-    filename = MODEL_FILE_MAP.get(model_name)
-    filepath = os.path.join(TRAINED_MODELS_DIR, filename) if filename else None
-    state_path = os.path.join(TRAINED_MODELS_DIR, "preprocessor_state.pkl")
-    metrics_path = os.path.join(TRAINED_MODELS_DIR, "metrics.json")
-    hash_path = os.path.join(TRAINED_MODELS_DIR, "dataset_hash.json")
-    
-    cached_hash = ""
-    if os.path.exists(hash_path):
-        try:
-            with open(hash_path, "r") as f:
-                cached_hash = json.load(f).get("hash", "")
-        except Exception:
-            pass
-            
-    cache_exists = filepath and os.path.exists(filepath) and os.path.exists(state_path) and os.path.exists(metrics_path)
-    
-    if cache_exists and current_hash != "" and cached_hash == current_hash:
-        metrics_data = load_metrics_file()
-        m_val = metrics_data.get("models", {}).get(model_name, {})
-        trained_list = [{
-            "model": model_name,
-            "status": "completed",
-            "time": m_val.get("Train Time", 0.5),
-            "r2": m_val.get("R2 Score", 0.8)
-        }]
-        animate_cached_training(model_name, trained_list)
-        return m_val
-        
-    # Invalidate cache
+    """Train single model task run in background (Only triggers if cache is invalid)."""
+    # Force single model logic to fit once
     global _preprocessed_data_cache
     _preprocessed_data_cache = None
     clear_model_cache()
     
     start_time = time.time()
-    logs = [f"Launching training session for model: {model_name}"]
+    logs = ["Training started..."]
     write_training_progress("running", model_name, 0.0, [], 1, 1, start_time, logs)
     
     try:
-        # Preprocess once (Cached)
         X_train, X_test, y_train, y_test, preprocessor_state = preprocess_and_cache()
         logs.append("Dataset preprocessed and loaded from cache.")
         write_training_progress("running", model_name, 20.0, [], 1, 1, start_time, logs)
         
-        # Fit model
         model = initialize_regressor(model_name)
         logs.append(f"Fitting model algorithm coefficients...")
         write_training_progress("running", model_name, 40.0, [], 1, 1, start_time, logs)
@@ -530,21 +526,16 @@ def train_single_model_logic(model_name: str) -> Dict[str, Any]:
         fit_model_safely(model, X_train, y_train, X_test, y_test, model_name)
         fit_duration = time.time() - fit_start
         
-        # Predict test
-        logs.append("Evaluating fitted curves on test validation sets...")
-        write_training_progress("running", model_name, 70.0, [], 1, 1, start_time, logs)
-        
         pred_start = time.time()
         preds = model.predict(X_test)
-        pred_duration = (time.time() - pred_start) / len(y_test) # avg per record
+        pred_duration = (time.time() - pred_start) / len(y_test)
         
-        # Calculate metrics
         mse = float(mean_squared_error(y_test, preds))
         rmse = float(np.sqrt(mse))
         mae = float(mean_absolute_error(y_test, preds))
         r2 = float(r2_score(y_test, preds))
         
-        # Save model pkl
+        filename = MODEL_FILE_MAP[model_name]
         filepath = os.path.join(TRAINED_MODELS_DIR, filename)
         joblib.dump(model, filepath)
         
@@ -557,30 +548,103 @@ def train_single_model_logic(model_name: str) -> Dict[str, Any]:
             "Prediction Time": pred_duration
         }
         
-        # Compute dataset stats
         dataset_info = {
             "dataset_records": len(X_train) + len(X_test),
             "average_price": float(y_train.mean()),
-            "gross_revenue": float(y_train.sum() + y_test.sum()), # total value
+            "gross_revenue": float(y_train.sum() + y_test.sum()),
             "total_products": len(np.unique(X_train["product_category_encoded"]))
         }
         
-        # Save to metrics.json
         with _metrics_write_lock:
-            update_model_metrics(model_name, metrics, dataset_info)
+            # Load, modify, and save metrics.json exactly ONCE
+            data = load_metrics_file()
+            data["models"][model_name] = {
+                "R2 Score": metrics.get("R2 Score", 0.0),
+                "R²": metrics.get("R2 Score", 0.0),
+                "MSE": metrics.get("MSE", 0.0),
+                "RMSE": metrics.get("RMSE", 0.0),
+                "MAE": metrics.get("MAE", 0.0),
+                "Train Time": metrics.get("Train Time", 0.0),
+                "Training Time": metrics.get("Train Time", 0.0),
+                "Prediction Time": metrics.get("Prediction Time", 0.0),
+                "Model Name": model_name,
+                "Winner": False
+            }
             
-        # Select best model file to duplicate as winner.pkl
-        metrics_data = load_metrics_file()
-        best_model_name = metrics_data["dashboard_stats"]["best_model"]
-        best_filename = MODEL_FILE_MAP[best_model_name]
+            # Recalculate winner
+            best_name = None
+            best_r2 = -float("inf")
+            best_mse = float("inf")
+            for m_name, m_val in data["models"].items():
+                r_score = m_val.get("R2 Score", -9999.0)
+                m_score = m_val.get("MSE", 999999.0)
+                if r_score > best_r2:
+                    best_r2 = r_score
+                    best_mse = m_score
+                    best_name = m_name
+                elif r_score == best_r2:
+                    if m_score < best_mse:
+                        best_mse = m_score
+                        best_name = m_name
+                        
+            for m_name in data["models"]:
+                data["models"][m_name]["Winner"] = (m_name == best_name)
+                
+            db_stats = data["dashboard_stats"]
+            db_stats["dataset_records"] = dataset_info["dataset_records"]
+            db_stats["gross_revenue"] = dataset_info["gross_revenue"]
+            db_stats["total_products"] = dataset_info["total_products"]
+            db_stats["average_price"] = dataset_info["average_price"]
+            
+            if best_name:
+                champ_metrics = data["models"][best_name]
+                db_stats["best_model"] = best_name
+                db_stats["r2_score"] = champ_metrics["R2 Score"]
+                db_stats["mse"] = champ_metrics["MSE"]
+                db_stats["rmse"] = champ_metrics["RMSE"]
+                db_stats["mae"] = champ_metrics["MAE"]
+                db_stats["train_time"] = champ_metrics["Train Time"]
+                db_stats["prediction_time"] = champ_metrics["Prediction Time"]
+            db_stats["latest_training_date"] = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            
+            save_metrics_file(data)
+            
+            # Save dashboard_metrics.json
+            dashboard_metrics_path = os.path.join(TRAINED_MODELS_DIR, "dashboard_metrics.json")
+            try:
+                dashboard_metrics = {
+                    "dataset_size": os.path.getsize(DATASET_PATH) if os.path.exists(DATASET_PATH) else 0,
+                    "dataset_mtime": os.path.getmtime(DATASET_PATH) if os.path.exists(DATASET_PATH) else 0.0,
+                    "dataset_records": db_stats["dataset_records"],
+                    "total_orders": db_stats.get("total_orders", 99441),
+                    "gross_revenue": db_stats["gross_revenue"],
+                    "total_products": db_stats["total_products"],
+                    "average_price": db_stats["average_price"],
+                    "lowest_price": db_stats.get("lowest_price", 0.85),
+                    "highest_price": db_stats.get("highest_price", 6735.0),
+                    "best_model": best_name,
+                    "r2_score": db_stats["r2_score"],
+                    "mse": db_stats["mse"],
+                    "rmse": db_stats["rmse"],
+                    "mae": db_stats["mae"],
+                    "train_time": db_stats["train_time"],
+                    "prediction_time": db_stats["prediction_time"]
+                }
+                with open(dashboard_metrics_path, "w") as f:
+                    json.dump(dashboard_metrics, f, indent=4)
+            except Exception as e:
+                print(f"Failed to save dashboard_metrics.json: {str(e)}")
+            
+        best_filename = MODEL_FILE_MAP[best_name]
         best_model_path = os.path.join(TRAINED_MODELS_DIR, best_filename)
         winner_model_path = os.path.join(TRAINED_MODELS_DIR, "winner.pkl")
         if os.path.exists(best_model_path):
             best_model = joblib.load(best_model_path)
             joblib.dump(best_model, winner_model_path)
             
-        # Save dataset hash
+        current_hash = compute_dataset_hash()
         if current_hash != "":
+            hash_path = os.path.join(TRAINED_MODELS_DIR, "dataset_hash.json")
             try:
                 with open(hash_path, "w") as f:
                     json.dump({"hash": current_hash}, f)
@@ -606,45 +670,13 @@ def train_single_model_logic(model_name: str) -> Dict[str, Any]:
         raise e
 
 def train_compare_all_logic() -> Dict[str, Any]:
-    """Fits all 8 models in parallel, or skips/loads from cache if dataset hash hasn't changed."""
-    current_hash = compute_dataset_hash()
-    
-    winner_path = os.path.join(TRAINED_MODELS_DIR, "winner.pkl")
-    metrics_path = os.path.join(TRAINED_MODELS_DIR, "metrics.json")
-    state_path = os.path.join(TRAINED_MODELS_DIR, "preprocessor_state.pkl")
-    hash_path = os.path.join(TRAINED_MODELS_DIR, "dataset_hash.json")
-    
-    cached_hash = ""
-    if os.path.exists(hash_path):
-        try:
-            with open(hash_path, "r") as f:
-                cached_hash = json.load(f).get("hash", "")
-        except Exception:
-            pass
-            
-    cache_exists = os.path.exists(winner_path) and os.path.exists(metrics_path) and os.path.exists(state_path)
-    
-    if cache_exists and current_hash != "" and cached_hash == current_hash:
-        metrics_data = load_metrics_file()
-        trained_list = []
-        for m_name, m_val in metrics_data.get("models", {}).items():
-            trained_list.append({
-                "model": m_name,
-                "status": "completed",
-                "time": m_val.get("Train Time", 0.5),
-                "r2": m_val.get("R2 Score", 0.8)
-            })
-            
-        animate_cached_training("compare", trained_list)
-        return metrics_data["models"]
-        
-    # Real training session required
+    """Fits all 8 models in parallel (Only triggers if cache is invalid) and saves metrics once at completion."""
     global _preprocessed_data_cache
     _preprocessed_data_cache = None
     clear_model_cache()
     
     start_time = time.time()
-    logs = ["Initializing baseline comparators fit sequence..."]
+    logs = ["Training started..."]
     write_training_progress("running", "Preparing Data", 0.0, [], 0, 8, start_time, logs)
     
     try:
@@ -663,6 +695,7 @@ def train_compare_all_logic() -> Dict[str, Any]:
         
         lock = threading.Lock()
         completed_count = 0
+        all_model_metrics = {}
         
         def train_and_save_worker(model_name: str):
             nonlocal completed_count
@@ -695,10 +728,8 @@ def train_compare_all_logic() -> Dict[str, Any]:
                 "Prediction Time": pred_duration
             }
             
-            with _metrics_write_lock:
-                update_model_metrics(model_name, metrics, dataset_info)
-                
             with lock:
+                all_model_metrics[model_name] = metrics
                 completed_count += 1
                 progress_pct = (completed_count / 8) * 100.0
                 trained.append({
@@ -714,20 +745,99 @@ def train_compare_all_logic() -> Dict[str, Any]:
         with ThreadPoolExecutor(max_workers=4) as executor:
             executor.map(train_and_save_worker, model_names)
             
-        # Select best model file to duplicate as winner.pkl
-        metrics_data = load_metrics_file()
-        best_model_name = metrics_data["dashboard_stats"]["best_model"]
-        
-        best_filename = MODEL_FILE_MAP[best_model_name]
+        # Select best model and save metrics.json exactly ONCE
+        with _metrics_write_lock:
+            data = load_metrics_file()
+            
+            for m_name, m_metrics in all_model_metrics.items():
+                data["models"][m_name] = {
+                    "R2 Score": m_metrics.get("R2 Score", 0.0),
+                    "R²": m_metrics.get("R2 Score", 0.0),
+                    "MSE": m_metrics.get("MSE", 0.0),
+                    "RMSE": m_metrics.get("RMSE", 0.0),
+                    "MAE": m_metrics.get("MAE", 0.0),
+                    "Train Time": m_metrics.get("Train Time", 0.0),
+                    "Training Time": m_metrics.get("Train Time", 0.0),
+                    "Prediction Time": m_metrics.get("Prediction Time", 0.0),
+                    "Model Name": m_name,
+                    "Winner": False
+                }
+            
+            best_name = None
+            best_r2 = -float("inf")
+            best_mse = float("inf")
+            
+            for m_name, m_val in data["models"].items():
+                r_score = m_val.get("R2 Score", -9999.0)
+                m_score = m_val.get("MSE", 999999.0)
+                if r_score > best_r2:
+                    best_r2 = r_score
+                    best_mse = m_score
+                    best_name = m_name
+                elif r_score == best_r2:
+                    if m_score < best_mse:
+                        best_mse = m_score
+                        best_name = m_name
+                        
+            for m_name in data["models"]:
+                data["models"][m_name]["Winner"] = (m_name == best_name)
+                
+            db_stats = data["dashboard_stats"]
+            db_stats["dataset_records"] = dataset_info.get("dataset_records", db_stats["dataset_records"])
+            db_stats["gross_revenue"] = dataset_info.get("gross_revenue", db_stats["gross_revenue"])
+            db_stats["total_products"] = dataset_info.get("total_products", db_stats["total_products"])
+            db_stats["average_price"] = dataset_info.get("average_price", db_stats["average_price"])
+            
+            if best_name:
+                champ_metrics = data["models"][best_name]
+                db_stats["best_model"] = best_name
+                db_stats["r2_score"] = champ_metrics["R2 Score"]
+                db_stats["mse"] = champ_metrics["MSE"]
+                db_stats["rmse"] = champ_metrics["RMSE"]
+                db_stats["mae"] = champ_metrics["MAE"]
+                db_stats["train_time"] = champ_metrics["Train Time"]
+                db_stats["prediction_time"] = champ_metrics["Prediction Time"]
+                
+            db_stats["latest_training_date"] = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            
+            save_metrics_file(data)
+            
+            # Save dashboard_metrics.json (Step 5)
+            dashboard_metrics_path = os.path.join(TRAINED_MODELS_DIR, "dashboard_metrics.json")
+            try:
+                dashboard_metrics = {
+                    "dataset_size": os.path.getsize(DATASET_PATH) if os.path.exists(DATASET_PATH) else 0,
+                    "dataset_mtime": os.path.getmtime(DATASET_PATH) if os.path.exists(DATASET_PATH) else 0.0,
+                    "dataset_records": db_stats["dataset_records"],
+                    "total_orders": db_stats.get("total_orders", 99441),
+                    "gross_revenue": db_stats["gross_revenue"],
+                    "total_products": db_stats["total_products"],
+                    "average_price": db_stats["average_price"],
+                    "lowest_price": db_stats.get("lowest_price", 0.85),
+                    "highest_price": db_stats.get("highest_price", 6735.0),
+                    "best_model": best_name,
+                    "r2_score": db_stats["r2_score"],
+                    "mse": db_stats["mse"],
+                    "rmse": db_stats["rmse"],
+                    "mae": db_stats["mae"],
+                    "train_time": db_stats["train_time"],
+                    "prediction_time": db_stats["prediction_time"]
+                }
+                with open(dashboard_metrics_path, "w") as f:
+                    json.dump(dashboard_metrics, f, indent=4)
+            except Exception as e:
+                print(f"Failed to save dashboard_metrics.json: {str(e)}")
+            
+        best_filename = MODEL_FILE_MAP[best_name]
         best_model_path = os.path.join(TRAINED_MODELS_DIR, best_filename)
         winner_model_path = os.path.join(TRAINED_MODELS_DIR, "winner.pkl")
         
         if os.path.exists(best_model_path):
             best_model = joblib.load(best_model_path)
             joblib.dump(best_model, winner_model_path)
-            logs.append(f"Duplicated {best_model_name} as winner.pkl.")
+            logs.append(f"Duplicated {best_name} as winner.pkl.")
             
-        # Save dataset hash
+        current_hash = compute_dataset_hash()
         if current_hash != "":
             try:
                 with open(hash_path, "w") as f:
@@ -735,7 +845,6 @@ def train_compare_all_logic() -> Dict[str, Any]:
             except Exception as e:
                 print(f"Failed to save dataset hash: {str(e)}")
                 
-        # Force re-generation of analytics stats cache
         try:
             from backend.services.data_service import compute_dataset_explorer_stats
             compute_dataset_explorer_stats()
@@ -768,7 +877,6 @@ def get_model_feature_names(model: Any) -> list:
         except Exception:
             pass
             
-    # Fallback to feature count check
     n_feat = 16
     if hasattr(model, "n_features_in_"):
         n_feat = model.n_features_in_
@@ -777,12 +885,10 @@ def get_model_feature_names(model: Any) -> list:
     return MODEL_FEATURES[:n_feat]
 
 def run_pricing_prediction(input_data: dict, mode: str, selected_model_name: str = "") -> dict:
-    """Runs simulation prediction from memory caches (without retraining)."""
-    # Load state
+    """Runs simulation prediction from memory caches (never triggers training)."""
     state = load_preprocessor_state()
     X_scaled = preprocess_single_inference(input_data, state)
     
-    # Load metrics to fetch model accuracies and determine champion
     metrics_data = load_metrics_file()
     best_model_name = metrics_data["dashboard_stats"]["best_model"]
     
@@ -790,13 +896,13 @@ def run_pricing_prediction(input_data: dict, mode: str, selected_model_name: str
     predictions = {}
     comparison_table = []
     
-    # Execute predictions based on mode
     if mode == "compare":
         for m_name, m_file in model_files.items():
             pred_val = 0.0
             inf_time = 0.0
             
             try:
+                # Prediction endpoint MUST NEVER train models. Only joblib.load() and predict.
                 model = get_cached_model(m_file)
                 t_start = time.time()
                 expected_feats = get_model_feature_names(model)
@@ -840,7 +946,6 @@ def run_pricing_prediction(input_data: dict, mode: str, selected_model_name: str
         recommended_price = round(max(0.0, pred), 2)
         predictions[selected_model_name] = recommended_price
         
-    # Get metadata for explanations
     champ_metrics = metrics_data["models"].get(selected_model_name, {
         "R2 Score": 0.8228,
         "MSE": 727.30,
@@ -849,7 +954,6 @@ def run_pricing_prediction(input_data: dict, mode: str, selected_model_name: str
         "Prediction Time": 0.00016
     })
     
-    # Calculate explanations
     explanations = []
     avg_price_cat = state["cat_stats"].get(input_data["product_category_name"], state["global_stats"])["cat_price_mean"]
     
@@ -884,7 +988,7 @@ def run_pricing_prediction(input_data: dict, mode: str, selected_model_name: str
     }
 
 def get_tree_feature_importances() -> Dict[str, Dict[str, float]]:
-    """Returns sorted feature importances for all 5 tree ensemble models from cached models."""
+    """Returns sorted feature importances for all 5 tree ensemble models from winner.pkl or caches (never retrains)."""
     importances = {}
     
     features = [
@@ -909,13 +1013,11 @@ def get_tree_feature_importances() -> Dict[str, Dict[str, float]]:
         try:
             model = get_cached_model(filename)
             
-            # Extract importances based on class API
             if name == "CatBoost Regressor":
                 imp = model.get_feature_importance()
             else:
                 imp = model.feature_importances_
                 
-            # Normalize
             total = sum(imp) if sum(imp) > 0 else 1
             normalized_imp = [float(x / total) for x in imp]
             
@@ -929,7 +1031,6 @@ def get_tree_feature_importances() -> Dict[str, Dict[str, float]]:
         except Exception as e:
             print(f"Error reading importances for {name}: {str(e)}")
             
-    # Fallback default values if models are not trained yet
     if not importances:
         default_imp = {
             "Product Category Encoded": 0.06,
