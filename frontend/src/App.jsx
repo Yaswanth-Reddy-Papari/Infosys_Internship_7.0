@@ -6,6 +6,7 @@ import TrainModels from './pages/TrainModels';
 import Predictor from './pages/Predictor';
 import FeatureImportance from './pages/FeatureImportance';
 import ModelComparison from './pages/ModelComparison';
+import { getApiUrl } from './config';
 
 const App = () => {
   const [activeTab, setActiveTab] = useState('dashboard');
@@ -23,7 +24,7 @@ const App = () => {
   const fetchSystemData = async () => {
     try {
       // 1. Check backend status
-      const rootRes = await fetch('http://localhost:8000/');
+      const rootRes = await fetch(getApiUrl('/'));
       if (rootRes.ok) {
         setBackendOnline(true);
       } else {
@@ -32,28 +33,28 @@ const App = () => {
       }
 
       // 2. Fetch categories
-      const catRes = await fetch('http://localhost:8000/categories');
+      const catRes = await fetch(getApiUrl('/categories'));
       if (catRes.ok) {
         const catData = await catRes.json();
         setCategories(catData.categories);
       }
 
       // 3. Fetch dashboard stats
-      const dashboardRes = await fetch('http://localhost:8000/api/dashboard');
+      const dashboardRes = await fetch(getApiUrl('/api/dashboard'));
       if (dashboardRes.ok) {
         const dData = await dashboardRes.json();
         setDashboardStats(dData);
       }
 
       // 4. Fetch explorer stats
-      const explorerRes = await fetch('http://localhost:8000/api/explorer');
+      const explorerRes = await fetch(getApiUrl('/api/explorer'));
       if (explorerRes.ok) {
         const expData = await explorerRes.json();
         setExplorerData(expData);
       }
 
       // 5. Fetch comparison metrics
-      const metricsRes = await fetch('http://localhost:8000/api/metrics');
+      const metricsRes = await fetch(getApiUrl('/api/metrics'));
       if (metricsRes.ok) {
         const metricsData = await metricsRes.json();
         setMetrics(metricsData);

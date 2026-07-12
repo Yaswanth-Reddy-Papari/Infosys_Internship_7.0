@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
 import { Cpu, HelpCircle, List } from 'lucide-react';
+import { getApiUrl } from '../config';
 
 const FeatureImportance = () => {
   const [importanceData, setImportanceData] = useState(null);
@@ -38,7 +39,7 @@ const FeatureImportance = () => {
   useEffect(() => {
     const fetchImportance = async () => {
       try {
-        const res = await fetch('http://localhost:8000/api/importance');
+        const res = await fetch(getApiUrl('/api/importance'));
         if (!res.ok) throw new Error("Failed to load feature weights");
         const data = await res.json();
         

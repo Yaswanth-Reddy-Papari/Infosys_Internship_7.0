@@ -8,3 +8,4 @@ joblib
 catboost
 lightgbm
 reportlab
+aiofiles

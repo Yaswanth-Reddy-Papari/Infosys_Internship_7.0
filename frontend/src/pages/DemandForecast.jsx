@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
 import { LineChart as ChartIcon, Sparkles, TrendingUp, TrendingDown, HelpCircle, ShoppingBag } from 'lucide-react';
+import { getApiUrl } from '../config';
 
 const DemandForecast = ({ categories }) => {
   const [formData, setFormData] = useState({
@@ -42,7 +43,7 @@ const DemandForecast = ({ categories }) => {
     }
 
     try {
-      const response = await fetch('http://localhost:8000/forecast-demand', {
+      const response = await fetch(getApiUrl('/forecast-demand'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
