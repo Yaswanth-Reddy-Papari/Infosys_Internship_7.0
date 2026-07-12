@@ -6,12 +6,11 @@ import time
 import joblib
 import pandas as pd
 import numpy as np
-from fastapi import APIRouter, HTTPException, BackgroundTasks
+from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from models.preprocessing import load_and_preprocess_price_data
 from models.revenue_optimizer import optimize_revenue
-from models.train_all_models import train_and_compare_all
 
 router = APIRouter(prefix="/api")
 
@@ -80,19 +79,63 @@ def get_model_importance(model, model_name):
     return np.zeros(16)
 
 @router.post("/train")
-def api_train_models_trigger(background_tasks: BackgroundTasks):
-    """Trigger training pipeline for all 8 regression models in the background."""
-    progress_path = os.path.join(SAVED_MODELS_DIR, "training_progress.json")
-    with open(progress_path, "w") as f:
-        json.dump({
-            "status": "running",
-            "current_model": "Linear Regression",
-            "progress_percentage": 0.0,
-            "trained_models": []
-        }, f, indent=4)
+def api_train_models_trigger():
+    """Checks files, loads cached model, and returns success immediately. Never trains."""
+    winner_path = os.path.join(SAVED_MODELS_DIR, "best_model.pkl")
+    if not os.path.exists(winner_path):
+        winner_path = os.path.join(MODELS_DIR, "best_model.pkl")
         
-    background_tasks.add_task(train_and_compare_all)
-    return {"status": "success", "message": "Training pipeline launched in background."}
+    metrics_path = os.path.join(SAVED_MODELS_DIR, "metrics_comparison.json")
+    if not os.path.exists(metrics_path):
+        metrics_path = os.path.join(MODELS_DIR, "metrics_comparison.json")
+        
+    state_path = os.path.join(SAVED_MODELS_DIR, "preprocessor_state.pkl")
+    if not os.path.exists(state_path):
+        state_path = os.path.join(MODELS_DIR, "preprocessor_state.pkl")
+        
+    if not (os.path.exists(winner_path) and os.path.exists(metrics_path) and os.path.exists(state_path)):
+        # Update progress to failed
+        progress_path = os.path.join(SAVED_MODELS_DIR, "training_progress.json")
+        try:
+            with open(progress_path, "w") as f:
+                json.dump({
+                    "status": "failed",
+                    "current_model": "None",
+                    "progress_percentage": 0.0,
+                    "trained_models": [],
+                    "logs": ["No trained model found. Please train locally and upload trained models."]
+                }, f, indent=4)
+        except Exception:
+            pass
+        raise HTTPException(
+            status_code=400,
+            detail="No trained model found. Please train locally and upload trained models."
+        )
+        
+    try:
+        joblib.load(winner_path)
+        joblib.load(state_path)
+    except Exception as e:
+        raise HTTPException(
+            status_code=500,
+            detail=f"Failed to load cached model files: {str(e)}"
+        )
+        
+    # Write completed progress
+    progress_path = os.path.join(SAVED_MODELS_DIR, "training_progress.json")
+    try:
+        with open(progress_path, "w") as f:
+            json.dump({
+                "status": "completed",
+                "current_model": "None",
+                "progress_percentage": 100.0,
+                "trained_models": [],
+                "logs": ["Models loaded successfully from cache."]
+            }, f, indent=4)
+    except Exception:
+        pass
+        
+    return {"status": "success", "message": "Models loaded successfully from cache."}
 
 @router.get("/train/status")
 def api_get_train_status():
@@ -100,7 +143,7 @@ def api_get_train_status():
     progress_path = os.path.join(SAVED_MODELS_DIR, "training_progress.json")
     if not os.path.exists(progress_path):
         return {
-            "status": "not_started",
+            "status": "idle",
             "current_model": "None",
             "progress_percentage": 0.0,
             "trained_models": []
@@ -110,8 +153,8 @@ def api_get_train_status():
             return json.load(f)
     except Exception:
         return {
-            "status": "running",
-            "current_model": "Linear Regression",
+            "status": "idle",
+            "current_model": "None",
             "progress_percentage": 0.0,
             "trained_models": []
         }
@@ -428,7 +471,7 @@ def api_predict_price(payload: PredictInput):
                 "mse": mse,
                 "rmse": rmse,
                 "mae": mae,
-                "inference_time_ms": 10.0, # compare mode default
+                "inference_time_ms": 10.0,
                 "explanations": explanations
             }
     except Exception as e:

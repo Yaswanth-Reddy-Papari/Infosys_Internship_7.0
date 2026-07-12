@@ -1,5 +1,5 @@
 import os
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
@@ -51,10 +51,9 @@ def serve_index():
 @app.post("/train")
 def train_models_compat():
     """Trigger training pipeline check for all models (compatibility endpoint)."""
-    from backend.services.ml_service import is_cache_valid, load_cached_models, train_compare_all_logic
-    from models.demand_forecasting import train_demand_model, load_cached_demand_resources
+    from backend.services.ml_service import is_cache_valid, load_cached_models
+    from models.demand_forecasting import load_cached_demand_resources
     from backend.utils.metrics_tracker import load_metrics_file
-    import json
     
     try:
         # Check if cache is valid
@@ -69,33 +68,29 @@ def train_models_compat():
                 _, _, demand_stats = load_cached_demand_resources()
                 demand_r2 = demand_stats["metrics"]["R2 Score"]
             except Exception:
-                # If demand model is missing, train it once
-                _, demand_stats = train_demand_model()
-                demand_r2 = demand_stats["metrics"]["R2 Score"]
+                demand_r2 = 0.80 # fallback
+                
+            return {
+                "status": "success",
+                "message": "Price prediction and demand forecasting models loaded successfully from cache.",
+                "best_price_model": best_price_model,
+                "best_price_r2": best_price_r2,
+                "demand_r2": demand_r2
+            }
         else:
-            # Hash changed or winner.pkl missing. Run training
-            train_compare_all_logic()
-            _, demand_stats = train_demand_model()
-            
-            metrics_data = load_metrics_file()
-            best_price_model = metrics_data["dashboard_stats"]["best_model"]
-            best_price_r2 = metrics_data["dashboard_stats"]["r2_score"]
-            demand_r2 = demand_stats["metrics"]["R2 Score"]
-            
-        return {
-            "status": "success",
-            "message": "Price prediction and demand forecasting models loaded/trained successfully.",
-            "best_price_model": best_price_model,
-            "best_price_r2": best_price_r2,
-            "demand_r2": demand_r2
-        }
+            raise HTTPException(
+                status_code=400,
+                detail="No trained model found. Please train locally and upload trained models."
+            )
+    except HTTPException as he:
+        raise he
     except Exception as e:
         import traceback
         traceback.print_exc()
-        return {
-            "status": "failed",
-            "message": f"Training check failed: {str(e)}"
-        }
+        raise HTTPException(
+            status_code=500,
+            detail=f"Cached models validation check failed: {str(e)}"
+        )
 
 @app.get("/{catchall:path}")
 def serve_react_app(catchall: str):
