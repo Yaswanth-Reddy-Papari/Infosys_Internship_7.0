@@ -10,6 +10,12 @@ from sklearn.metrics import mean_squared_error, mean_absolute_error, r2_score
 MODELS_DIR = os.path.dirname(os.path.abspath(__file__))
 PROJECT_ROOT = os.path.dirname(MODELS_DIR)
 
+# Global caches for demand forecasting resources
+_cached_demand_model = None
+_cached_demand_encoder = None
+_cached_demand_stats = None
+_cached_demand_mtimes = {}
+
 def create_demand_dataset():
     """Aggregates transactional data to construct the monthly category demand dataset."""
     dataset_path = os.path.join(PROJECT_ROOT, "dataset", "final_pricing_dataset.csv")
@@ -55,6 +61,7 @@ def create_demand_dataset():
     return demand_df
 
 def train_demand_model():
+    """Trains the RandomForestRegressor demand model and saves weights/encoders."""
     df = create_demand_dataset()
     
     # Label encode product_category_name
@@ -120,19 +127,43 @@ def train_demand_model():
     
     return model, stats
 
-def forecast_category_demand(category: str, month: int, previous_orders: int, price: float) -> dict:
-    """Predicts future category demand and calculates the trend direction."""
+def load_cached_demand_resources() -> tuple:
+    """Retrieves cached demand model resources from memory, or loads from disk if modified/not cached."""
+    global _cached_demand_model, _cached_demand_encoder, _cached_demand_stats, _cached_demand_mtimes
     model_path = os.path.join(MODELS_DIR, "demand_model.pkl")
     encoder_path = os.path.join(MODELS_DIR, "demand_encoder.pkl")
     stats_path = os.path.join(MODELS_DIR, "demand_stats.pkl")
     
     if not (os.path.exists(model_path) and os.path.exists(encoder_path) and os.path.exists(stats_path)):
-        # Run training to create them if missing
-        train_demand_model()
+        raise FileNotFoundError("Demand forecasting models are not trained yet.")
         
-    model = joblib.load(model_path)
-    encoder = joblib.load(encoder_path)
-    stats = joblib.load(stats_path)
+    try:
+        mtime_model = os.path.getmtime(model_path)
+        mtime_encoder = os.path.getmtime(encoder_path)
+        mtime_stats = os.path.getmtime(stats_path)
+        
+        if (_cached_demand_model is not None and 
+            _cached_demand_mtimes.get(model_path) == mtime_model and
+            _cached_demand_mtimes.get(encoder_path) == mtime_encoder and
+            _cached_demand_mtimes.get(stats_path) == mtime_stats):
+            return _cached_demand_model, _cached_demand_encoder, _cached_demand_stats
+            
+        _cached_demand_model = joblib.load(model_path)
+        _cached_demand_encoder = joblib.load(encoder_path)
+        _cached_demand_stats = joblib.load(stats_path)
+        _cached_demand_mtimes[model_path] = mtime_model
+        _cached_demand_mtimes[encoder_path] = mtime_encoder
+        _cached_demand_mtimes[stats_path] = mtime_stats
+    except Exception:
+        # Fallback load without caching if error occurs
+        return joblib.load(model_path), joblib.load(encoder_path), joblib.load(stats_path)
+        
+    return _cached_demand_model, _cached_demand_encoder, _cached_demand_stats
+
+def forecast_category_demand(category: str, month: int, previous_orders: int, price: float) -> dict:
+    """Predicts seasonal category demand using memory cached demand forecasting models (Never Retrains)."""
+    # Load demand forecasting resources using high speed cache
+    model, encoder, stats = load_cached_demand_resources()
     
     # Check if category is known
     known_cats = set(encoder.classes_)

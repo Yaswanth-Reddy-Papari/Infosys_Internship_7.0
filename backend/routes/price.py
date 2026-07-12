@@ -1,6 +1,7 @@
 import os
 import json
 import joblib
+import threading
 import pandas as pd
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
@@ -9,6 +10,7 @@ from models.preprocessing import load_and_preprocess_price_data
 router = APIRouter()
 
 MODELS_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "models")
+TRAINED_MODELS_DIR = os.path.join(os.path.dirname(MODELS_DIR), "trained_models")
 
 class Dimensions(BaseModel):
     length: float = Field(..., example=20.0, description="Product length in cm")
@@ -28,23 +30,60 @@ class PricePredictionResponse(BaseModel):
     r2_score: float
     mse: float
 
+# Local caches
+_best_model = None
+_best_model_mtime = 0.0
+_best_model_lock = threading.Lock()
+
+_preprocessor_state = None
+_preprocessor_mtime = 0.0
+_preprocessor_lock = threading.Lock()
+
+def get_cached_best_model(path: str) -> Any:
+    global _best_model, _best_model_mtime
+    with _best_model_lock:
+        mtime = os.path.getmtime(path)
+        if _best_model is not None and _best_model_mtime == mtime:
+            return _best_model
+        _best_model = joblib.load(path)
+        _best_model_mtime = mtime
+        return _best_model
+
+def get_cached_preprocessor_state(path: str) -> Any:
+    global _preprocessor_state, _preprocessor_mtime
+    with _preprocessor_lock:
+        mtime = os.path.getmtime(path)
+        if _preprocessor_state is not None and _preprocessor_mtime == mtime:
+            return _preprocessor_state
+        _preprocessor_state = joblib.load(path)
+        _preprocessor_mtime = mtime
+        return _preprocessor_state
+
 @router.post("/predict-price", response_model=PricePredictionResponse)
 def predict_price(payload: PricePredictionInput):
     """Predicts optimal retail price using the serialized best model."""
-    best_model_path = os.path.join(MODELS_DIR, "best_model.pkl")
-    state_path = os.path.join(MODELS_DIR, "preprocessor_state.pkl")
-    meta_path = os.path.join(MODELS_DIR, "best_model_metadata.json")
+    best_model_path = os.path.join(TRAINED_MODELS_DIR, "winner.pkl")
+    if not os.path.exists(best_model_path):
+        best_model_path = os.path.join(MODELS_DIR, "best_model.pkl")
+        
+    state_path = os.path.join(TRAINED_MODELS_DIR, "preprocessor_state.pkl")
+    if not os.path.exists(state_path):
+        state_path = os.path.join(MODELS_DIR, "preprocessor_state.pkl")
+        
+    meta_path = os.path.join(TRAINED_MODELS_DIR, "best_model_metadata.json")
+    if not os.path.exists(meta_path):
+        meta_path = os.path.join(MODELS_DIR, "best_model_metadata.json")
 
     if not (os.path.exists(best_model_path) and os.path.exists(state_path)):
         raise HTTPException(
             status_code=400,
-            detail="Pricing models are not trained yet. Run train_all_models.py first."
+            detail="Pricing models are not trained yet. Run model training first."
         )
 
     try:
-        # Load model, state, and metadata
-        model = joblib.load(best_model_path)
-        state = joblib.load(state_path)
+        # Load model, state, and metadata using high-speed caching
+        model = get_cached_best_model(best_model_path)
+        state = get_cached_preprocessor_state(state_path)
         
         best_model_name = "Best Model"
         r2 = 0.8040
@@ -65,7 +104,6 @@ def predict_price(payload: PricePredictionInput):
             "product_length_cm": float(payload.dimensions.length),
             "product_height_cm": float(payload.dimensions.height),
             "product_width_cm": float(payload.dimensions.width),
-            # Photos count will be imputed with median by preprocessor
         }
 
         # Convert to dataframe and scale

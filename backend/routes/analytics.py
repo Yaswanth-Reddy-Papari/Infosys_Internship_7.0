@@ -1,7 +1,10 @@
-from fastapi import APIRouter, HTTPException
+import os
+import shutil
+import json
+from fastapi import APIRouter, HTTPException, UploadFile, File
 from backend.models.analytics import RevenueOptimizationInput, RevenueOptimizationResponse
-from backend.services.data_service import get_categories, compute_dataset_explorer_stats, _products_cache
-from backend.utils.metrics_tracker import load_metrics_file
+from backend.services.data_service import get_categories, compute_dataset_explorer_stats, _products_cache, DATASET_PATH, ANALYTICS_PATH
+from backend.utils.metrics_tracker import load_metrics_file, TRAINED_MODELS_DIR
 from backend.utils.category_mapping import resolve_to_portuguese
 from models.revenue_optimizer import optimize_revenue
 
@@ -111,3 +114,38 @@ def get_optimized_revenue(payload: RevenueOptimizationInput):
         )
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Revenue optimization failed: {str(e)}")
+
+@router.post("/api/upload")
+@router.post("/api/dataset/upload")
+def upload_dataset(file: UploadFile = File(...)):
+    """Uploads a new dataset and replaces the existing final_pricing_dataset.csv without starting training."""
+    try:
+        # Save file to dataset/final_pricing_dataset.csv
+        os.makedirs(os.path.dirname(DATASET_PATH), exist_ok=True)
+        with open(DATASET_PATH, "wb") as buffer:
+            shutil.copyfileobj(file.file, buffer)
+            
+        # Invalidate in-memory caches
+        import backend.services.data_service as ds
+        ds._explorer_cache.clear()
+        ds._products_cache.clear()
+        ds._category_products.clear()
+        ds._dataset_loaded = False
+        
+        # Invalidate preprocessing cache
+        import backend.services.ml_service as ml
+        ml._preprocessed_data_cache = None
+        
+        # Delete disk stats cache to force regeneration
+        if os.path.exists(ANALYTICS_PATH):
+            try:
+                os.remove(ANALYTICS_PATH)
+            except Exception:
+                pass
+                
+        # Re-populate data service caches
+        ds.ensure_dataset_loaded()
+        
+        return {"status": "success", "message": "Dataset uploaded successfully."}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Dataset upload failed: {str(e)}")

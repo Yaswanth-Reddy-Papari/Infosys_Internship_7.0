@@ -1,18 +1,39 @@
 import os
 import pandas as pd
 import numpy as np
+import json
 from typing import Dict, Any, List
 from backend.utils.category_mapping import translate_category, resolve_to_portuguese, generate_product_name
 
 # Paths
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 DATASET_PATH = os.path.join(BASE_DIR, "dataset", "final_pricing_dataset.csv")
+TRAINED_MODELS_DIR = os.path.join(BASE_DIR, "trained_models")
+ANALYTICS_PATH = os.path.join(TRAINED_MODELS_DIR, "analytics.json")
 
 # Global caches
 _explorer_cache: Dict[str, Any] = {}
 _products_cache: Dict[str, Dict[str, Any]] = {} # product_id -> dict of features
 _category_products: Dict[str, List[str]] = {} # portuguese_category -> list of product_ids
 _dataset_loaded = False
+
+class NpEncoder(json.JSONEncoder):
+    """Custom JSON encoder to serialize numpy types and pandas timestamps."""
+    def default(self, obj):
+        if isinstance(obj, (np.integer, np.int64, np.int32, np.int16, np.int8)):
+            return int(obj)
+        if isinstance(obj, (np.floating, np.float64, np.float32, np.float16)):
+            return float(obj)
+        if isinstance(obj, np.ndarray):
+            return obj.tolist()
+        if hasattr(obj, "isoformat"):
+            return obj.isoformat()
+        if hasattr(obj, "strftime"):
+            return str(obj)
+        import pandas as pd
+        if isinstance(obj, (pd.Timestamp, pd.Period)):
+            return str(obj)
+        return super(NpEncoder, self).default(obj)
 
 def ensure_dataset_loaded():
     """Initializes product aggregation caches from final_pricing_dataset.csv for high-speed lookups."""
@@ -31,7 +52,6 @@ def ensure_dataset_loaded():
         max_orders = product_counts.max() if not product_counts.empty else 1
         
         # Pre-calculate category aggregations to avoid slow groupings
-        # We take first for immutable properties, and aggregates for price/delivery
         grouped = df.groupby("product_id").agg({
             "product_category_name": "first",
             "product_weight_g": "first",
@@ -58,9 +78,7 @@ def ensure_dataset_loaded():
             cat = str(row["category"])
             p_name = generate_product_name(pid, cat)
             
-            # Popularity from 1 to 100
             pop_score = int(min(100, max(1, round((row["total_orders"] / max_orders) * 100.0))))
-            # Deterministic rating between 3.8 and 5.0
             h = int(hash(pid)) % 13
             avg_rating = round(3.8 + (h / 10.0), 1)
             
@@ -108,7 +126,6 @@ def get_categories() -> List[Dict[str, str]]:
     cats = []
     if os.path.exists(preprocessor_state_path):
         try:
-            import joblib
             state = joblib.load(preprocessor_state_path)
             cats = [c for c in state["encoder_classes"] if c != "unknown"]
         except Exception:
@@ -124,7 +141,6 @@ def get_categories() -> List[Dict[str, str]]:
             pass
             
     if not cats:
-        # Hardcoded fallback list
         cats = [
             "cama_mesa_banho", "beleza_saude", "esporte_lazer", "informatica_acessorios",
             "utilidades_domesticas", "relogios_presentes", "telefonia", "ferramentas_jardim",
@@ -147,13 +163,11 @@ def search_products(category_name: str, query: str = "") -> List[Dict[str, Any]]
     pids = _category_products.get(portuguese_cat, [])
     
     if not pids:
-        # Fallback to search across all products if category is empty
         pids = list(_products_cache.keys())
         
     results = []
     query_clean = query.strip().lower()
     
-    # Increase limit or remove limit to allow full client-side caching of category products
     limit = 1000 if not query_clean else 50
     
     for pid in pids:
@@ -190,10 +204,26 @@ def compute_dataset_explorer_stats() -> Dict[str, Any]:
     current_size = os.path.getsize(DATASET_PATH)
     current_mtime = os.path.getmtime(DATASET_PATH)
     
-    # Check if cache is valid
+    # 1. Check in-memory cache
     if (_explorer_cache.get("dataset_size") == current_size and 
         _explorer_cache.get("dataset_mtime") == current_mtime):
         return _explorer_cache["stats"]
+        
+    # 2. Check disk cache (analytics.json)
+    if os.path.exists(ANALYTICS_PATH):
+        try:
+            with open(ANALYTICS_PATH, "r") as f:
+                disk_cache = json.load(f)
+            if (disk_cache.get("dataset_size") == current_size and 
+                disk_cache.get("dataset_mtime") == current_mtime):
+                _explorer_cache = {
+                    "dataset_size": current_size,
+                    "dataset_mtime": current_mtime,
+                    "stats": disk_cache["stats"]
+                }
+                return disk_cache["stats"]
+        except Exception:
+            pass
         
     try:
         df = pd.read_csv(DATASET_PATH)
@@ -281,7 +311,7 @@ def compute_dataset_explorer_stats() -> Dict[str, Any]:
         monthly_sales = df.groupby("year_month")["order_id"].nunique().sort_index().tail(12).to_dict()
         monthly_revenue = df.groupby("year_month")["revenue"].sum().sort_index().tail(12).to_dict()
         
-        # 11. Row preview (Translate category names in preview rows)
+        # 11. Row preview
         preview_raw = df.head(15).replace({np.nan: None}).to_dict(orient="records")
         preview = []
         for r in preview_raw:
@@ -315,6 +345,18 @@ def compute_dataset_explorer_stats() -> Dict[str, Any]:
             "stats": stats_result
         }
         
+        # Save to disk cache (analytics.json) using custom encoder
+        try:
+            os.makedirs(TRAINED_MODELS_DIR, exist_ok=True)
+            with open(ANALYTICS_PATH, "w") as f:
+                json.dump({
+                    "dataset_size": current_size,
+                    "dataset_mtime": current_mtime,
+                    "stats": stats_result
+                }, f, indent=4, cls=NpEncoder)
+        except Exception as e:
+            print(f"Failed to save analytics.json: {str(e)}")
+            
         return stats_result
     except Exception as e:
         import traceback
