@@ -5,6 +5,7 @@ import joblib
 import datetime
 import hashlib
 import threading
+import shutil
 import numpy as np
 import pandas as pd
 from typing import Dict, Any, List, Tuple, Optional
@@ -159,6 +160,65 @@ def is_cache_valid() -> bool:
     state_path = os.path.join(TRAINED_MODELS_DIR, "preprocessor_state.pkl")
     
     return os.path.exists(winner_path) and os.path.exists(metrics_path) and os.path.exists(state_path)
+
+def ensure_cached_files_copied():
+    """Unifies and copies pre-trained files from other folders to trained_models if missing."""
+    os.makedirs(TRAINED_MODELS_DIR, exist_ok=True)
+    
+    # 1. preprocessor_state.pkl
+    dest_state = os.path.join(TRAINED_MODELS_DIR, "preprocessor_state.pkl")
+    if not os.path.exists(dest_state):
+        for src_folder in ["saved_models", "models"]:
+            src = os.path.join(BASE_DIR, src_folder, "preprocessor_state.pkl")
+            if os.path.exists(src):
+                shutil.copy2(src, dest_state)
+                break
+                
+    # 2. winner.pkl
+    dest_winner = os.path.join(TRAINED_MODELS_DIR, "winner.pkl")
+    if not os.path.exists(dest_winner):
+        for src_folder in ["saved_models", "models"]:
+            for name in ["winner.pkl", "best_model.pkl", "best_price_prediction_model.pkl", "saved_model.pkl"]:
+                src = os.path.join(BASE_DIR, src_folder, name)
+                if os.path.exists(src):
+                    shutil.copy2(src, dest_winner)
+                    break
+            if os.path.exists(dest_winner):
+                break
+                
+    # 3. metrics.json
+    dest_metrics = os.path.join(TRAINED_MODELS_DIR, "metrics.json")
+    if not os.path.exists(dest_metrics):
+        for src_folder in ["saved_models", "models"]:
+            for name in ["metrics.json", "metrics_comparison.json"]:
+                src = os.path.join(BASE_DIR, src_folder, name)
+                if os.path.exists(src):
+                    shutil.copy2(src, dest_metrics)
+                    break
+            if os.path.exists(dest_metrics):
+                break
+
+    # 4. Individual models
+    for std_name, src_names in [
+        ("linear.pkl", ["linear.pkl", "linear_regression.pkl"]),
+        ("decision_tree.pkl", ["decision_tree.pkl"]),
+        ("random_forest.pkl", ["random_forest.pkl"]),
+        ("extra_trees.pkl", ["extra_trees.pkl"]),
+        ("gradient_boosting.pkl", ["gradient_boosting.pkl"]),
+        ("xgboost.pkl", ["xgboost.pkl", "xgboost_model.pkl"]),
+        ("catboost.pkl", ["catboost.pkl", "catboost_model.pkl"]),
+        ("lightgbm.pkl", ["lightgbm.pkl", "lightgbm_model.pkl"]),
+    ]:
+        dest_path = os.path.join(TRAINED_MODELS_DIR, std_name)
+        if not os.path.exists(dest_path):
+            for src_folder in ["saved_models", "models"]:
+                for name in src_names:
+                    src = os.path.join(BASE_DIR, src_folder, name)
+                    if os.path.exists(src):
+                        shutil.copy2(src, dest_path)
+                        break
+                if os.path.exists(dest_path):
+                    break
 
 def preprocess_single_inference(input_dict: dict, saved_state: dict) -> pd.DataFrame:
     """Preprocesses a single retail item simulation input using the saved preprocessor state."""

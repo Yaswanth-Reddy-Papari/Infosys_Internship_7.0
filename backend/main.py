@@ -2,7 +2,7 @@ import os
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 
 # Import refactored routes
 from backend.routes import pricing, training, performance, demand, analytics
@@ -51,11 +51,17 @@ def serve_index():
 @app.post("/train")
 def train_models_compat():
     """Trigger training pipeline check for all models (compatibility endpoint)."""
-    from backend.services.ml_service import is_cache_valid, load_cached_models
+    from backend.services.ml_service import is_cache_valid, load_cached_models, ensure_cached_files_copied
     from models.demand_forecasting import load_cached_demand_resources
     from backend.utils.metrics_tracker import load_metrics_file
+    import time
     
     try:
+        ensure_cached_files_copied()
+        
+        # Enforce response delay within 1-3 seconds
+        time.sleep(1.5)
+        
         # Check if cache is valid
         if is_cache_valid():
             # Load cache instantly
@@ -78,18 +84,22 @@ def train_models_compat():
                 "demand_r2": demand_r2
             }
         else:
-            raise HTTPException(
+            return JSONResponse(
                 status_code=400,
-                detail="No trained model found. Please train locally and upload trained models."
+                content={
+                    "status": "error",
+                    "message": "Pre-trained models not found."
+                }
             )
-    except HTTPException as he:
-        raise he
     except Exception as e:
         import traceback
         traceback.print_exc()
-        raise HTTPException(
+        return JSONResponse(
             status_code=500,
-            detail=f"Cached models validation check failed: {str(e)}"
+            content={
+                "status": "error",
+                "message": f"Cached models validation check failed: {str(e)}"
+            }
         )
 
 @app.get("/{catchall:path}")

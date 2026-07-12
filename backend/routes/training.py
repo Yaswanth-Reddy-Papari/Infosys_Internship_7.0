@@ -1,11 +1,15 @@
 import os
 import json
+import time
 import joblib
 from fastapi import APIRouter, HTTPException
+from fastapi.responses import JSONResponse
 from backend.models.training import TrainRequest
 from backend.services.ml_service import (
     TRAINED_MODELS_DIR,
     PROGRESS_PATH,
+    ensure_cached_files_copied,
+    is_cache_valid,
     load_cached_models,
     load_preprocessor_state
 )
@@ -16,27 +20,37 @@ router = APIRouter(prefix="/api")
 @router.post("/train")
 def api_train_models(payload: TrainRequest):
     """Checks files, loads cached models, and returns success immediately. Never trains."""
+    # Ensure cached files are unified and copied if they exist anywhere in saved_models or models
+    ensure_cached_files_copied()
+    
+    # Enforce response delay within 1-3 seconds (e.g. 1.5 seconds)
+    time.sleep(1.5)
+    
     winner_path = os.path.join(TRAINED_MODELS_DIR, "winner.pkl")
     metrics_path = os.path.join(TRAINED_MODELS_DIR, "metrics.json")
     state_path = os.path.join(TRAINED_MODELS_DIR, "preprocessor_state.pkl")
     
-    if not (os.path.exists(winner_path) and os.path.exists(metrics_path) and os.path.exists(state_path)):
-        # Write failed status to progress so UI knows it failed
+    if not is_cache_valid():
+        # Update progress status so UI status remains clean
         progress_data = {
             "status": "failed",
             "current_model": "None",
             "progress_percentage": 0.0,
             "trained_models": [],
-            "logs": ["No trained model found. Please train locally and upload trained models."]
+            "logs": ["Pre-trained models not found. Please train locally and upload."]
         }
         try:
             with open(PROGRESS_PATH, "w") as f:
                 json.dump(progress_data, f, indent=4)
         except Exception:
             pass
-        raise HTTPException(
+            
+        return JSONResponse(
             status_code=400,
-            detail="No trained model found. Please train locally and upload trained models."
+            content={
+                "status": "error",
+                "message": "Pre-trained models not found."
+            }
         )
         
     try:
@@ -45,9 +59,12 @@ def api_train_models(payload: TrainRequest):
         metrics_data = load_metrics_file()
         load_preprocessor_state()
     except Exception as e:
-        raise HTTPException(
+        return JSONResponse(
             status_code=500,
-            detail=f"Failed to load cached model files: {str(e)}"
+            content={
+                "status": "error",
+                "message": f"Failed to load cached model files: {str(e)}"
+            }
         )
         
     # Write completed status to progress path for UI polling success
