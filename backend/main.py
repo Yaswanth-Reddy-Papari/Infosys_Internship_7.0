@@ -50,27 +50,59 @@ def serve_index():
 # Endpoint for training on main.py for backward compatibility and easy trigger
 @app.post("/train")
 def train_models_compat():
-    """Trigger training pipeline for all models (backward compatibility endpoint)."""
-    from backend.services.ml_service import train_compare_all_logic
-    from models.demand_forecasting import train_demand_model
+    """Trigger training pipeline for all models (backward compatibility endpoint) with hash checks to prevent redundant training."""
+    from backend.services.ml_service import train_compare_all_logic, compute_dataset_hash
+    from models.demand_forecasting import train_demand_model, load_cached_demand_resources
+    import json
+    
+    hash_path = os.path.join(BASE_DIR, "trained_models", "dataset_hash.json")
+    winner_path = os.path.join(BASE_DIR, "trained_models", "winner.pkl")
+    metrics_path = os.path.join(BASE_DIR, "trained_models", "metrics.json")
+    state_path = os.path.join(BASE_DIR, "trained_models", "preprocessor_state.pkl")
+    
+    current_hash = compute_dataset_hash()
+    cached_hash = ""
+    if os.path.exists(hash_path):
+        try:
+            with open(hash_path, "r") as f:
+                cached_hash = json.load(f).get("hash", "")
+        except Exception:
+            pass
+            
+    cache_exists = os.path.exists(winner_path) and os.path.exists(metrics_path) and os.path.exists(state_path)
+    
     try:
-        price_results = train_compare_all_logic()
-        demand_results = train_demand_model()
-        
-        # Get best model name
-        best_price_model = "XGBoost Regressor"
-        best_price_r2 = 0.8228
-        for name, metrics in price_results.items():
-            if metrics.get("Winner"):
-                best_price_model = name
-                best_price_r2 = metrics["R2 Score"]
-                
+        if cache_exists and current_hash != "" and cached_hash == current_hash:
+            # Skip training, read existing metrics
+            from backend.utils.metrics_tracker import load_metrics_file
+            metrics_data = load_metrics_file()
+            price_results = metrics_data["models"]
+            
+            # Load demand stats
+            _, _, demand_stats = load_cached_demand_resources()
+            
+            best_price_model = metrics_data["dashboard_stats"]["best_model"]
+            best_price_r2 = metrics_data["dashboard_stats"]["r2_score"]
+            demand_r2 = demand_stats["metrics"]["R2 Score"]
+        else:
+            # Perform training
+            price_results = train_compare_all_logic()
+            _, demand_stats = train_demand_model()
+            
+            best_price_model = "XGBoost Regressor"
+            best_price_r2 = 0.8228
+            for name, metrics in price_results.items():
+                if metrics.get("Winner"):
+                    best_price_model = name
+                    best_price_r2 = metrics["R2 Score"]
+            demand_r2 = demand_stats["metrics"]["R2 Score"]
+            
         return {
             "status": "success",
-            "message": "Price prediction and demand forecasting models trained successfully.",
+            "message": "Price prediction and demand forecasting models loaded/trained successfully.",
             "best_price_model": best_price_model,
             "best_price_r2": best_price_r2,
-            "demand_r2": demand_results[1]["metrics"]["R2 Score"]
+            "demand_r2": demand_r2
         }
     except Exception as e:
         import traceback
@@ -82,12 +114,10 @@ def train_models_compat():
 
 @app.get("/{catchall:path}")
 def serve_react_app(catchall: str):
-    # Check if a file exists in frontend/dist (like favicon.svg, icons.svg)
     file_path = os.path.join(FRONTEND_DIR, catchall)
     if os.path.isfile(file_path):
         return FileResponse(file_path)
     
-    # Fallback to index.html
     index_path = os.path.join(FRONTEND_DIR, "index.html")
     if os.path.exists(index_path):
         return FileResponse(index_path)
@@ -98,4 +128,3 @@ def serve_react_app(catchall: str):
         "version": "3.0.0",
         "path": catchall
     }
-
