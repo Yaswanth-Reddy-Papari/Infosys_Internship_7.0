@@ -12,77 +12,58 @@ router = APIRouter()
 
 @router.get("/api/dashboard")
 def get_dashboard_stats():
-    """Returns general overview indicators for the Home Dashboard dynamically from metrics.json and cached data."""
+    """Returns general overview indicators for the Home Dashboard from cached dashboard_metrics.json."""
     try:
-        metrics_data = load_metrics_file()
-        stats = metrics_data["dashboard_stats"].copy()
-        
-        # Load dataset categories list
-        cats = get_categories()
-        explorer_stats = compute_dataset_explorer_stats()
-        
-        # Add enriched business metrics
-        stats["total_categories"] = len(cats)
-        
-        # Average freight & delivery (Extract from explorer continuous features stats)
-        avg_freight = 20.0
-        avg_delivery = 15.0
-        for s in explorer_stats.get("summary_statistics", []):
-            if s["feature"] == "freight_value":
-                avg_freight = s["mean"]
-            elif s["feature"] == "estimated_delivery_days":
-                avg_delivery = s["mean"]
+        dashboard_path = os.path.join(TRAINED_MODELS_DIR, "dashboard_metrics.json")
+        if os.path.exists(dashboard_path):
+            with open(dashboard_path, "r") as f:
+                return json.load(f)
                 
-        stats["average_freight"] = round(avg_freight, 2)
-        stats["average_delivery_time"] = round(avg_delivery, 1)
-        
-        # Top Selling Categories
-        stats["top_categories"] = [
-            {"category": k, "sales": v}
-            for k, v in list(explorer_stats.get("top_categories", {}).items())[:5]
-        ]
-        
-        # Top Products (Get from cached grouped products sorted by total orders)
-        sorted_pids = sorted(
-            _products_cache.values(),
-            key=lambda x: x["total_orders"],
-            reverse=True
-        )[:5]
-        
-        stats["top_products"] = [
-            {
-                "product_id": p["product_id"],
-                "product_name": p["product_name"],
-                "category": p["category_english"],
-                "sales": p["total_orders"],
-                "price": round(p["historical_average_price"], 2)
-            }
-            for p in sorted_pids
-        ]
-        
-        # Monthly Revenue (last 6 months)
-        monthly_rev = explorer_stats.get("revenue_trend", {})
-        stats["monthly_revenue"] = [
-            {"month": k, "revenue": round(v, 2)}
-            for k, v in list(monthly_rev.items())[-6:]
-        ]
-        
+        # Safe fallback if not pre-generated yet
+        from backend.utils.metrics_tracker import DEFAULT_DASHBOARD_STATS
+        stats = DEFAULT_DASHBOARD_STATS.copy()
+        stats["total_categories"] = 14
+        stats["average_freight"] = 20.0
+        stats["average_delivery_time"] = 15.0
+        stats["top_categories"] = []
+        stats["top_products"] = []
+        stats["monthly_revenue"] = []
         return stats
     except Exception as e:
-        import traceback
-        traceback.print_exc()
-        raise HTTPException(status_code=500, detail=f"Failed to load dashboard metrics: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Failed to load dashboard metrics from cache: {str(e)}")
 
 @router.get("/api/explorer")
 def get_dataset_explorer_stats():
-    """Returns EDA profiling, missingness tables, duplicate counts, and histograms for explorer."""
+    """Returns EDA profiling and statistics directly from cached analytics.json (never parses CSV)."""
     try:
-        stats = compute_dataset_explorer_stats()
-        if "error" in stats:
-            raise HTTPException(status_code=400, detail=stats["error"])
-        return stats
+        analytics_path = os.path.join(TRAINED_MODELS_DIR, "analytics.json")
+        if os.path.exists(analytics_path):
+            with open(analytics_path, "r") as f:
+                disk_cache = json.load(f)
+                # Handle nested wrapper stats structure if present
+                if "stats" in disk_cache:
+                    return disk_cache["stats"]
+                return disk_cache
+                
+        # Empty fallback structure if not generated yet
+        return {
+            "total_records": 0,
+            "total_columns": 0,
+            "duplicate_records": 0,
+            "total_missing_values": 0,
+            "preview": [],
+            "missing_values": [],
+            "column_types": [],
+            "summary_statistics": [],
+            "correlation_heatmap": {"columns": [], "data": []},
+            "price_distribution": {},
+            "feature_distribution": {},
+            "top_categories": {},
+            "monthly_sales": {},
+            "revenue_trend": {}
+        }
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Dataset profiling failed: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Failed to load dataset profiling stats from cache: {str(e)}")
 
 @router.get("/categories")
 def get_categories_list():
