@@ -39,15 +39,10 @@ _preprocessor_state = None
 _preprocessor_mtime = 0.0
 _preprocessor_lock = threading.Lock()
 
-def get_cached_best_model(path: str) -> Any:
-    global _best_model, _best_model_mtime
-    with _best_model_lock:
-        mtime = os.path.getmtime(path)
-        if _best_model is not None and _best_model_mtime == mtime:
-            return _best_model
-        _best_model = joblib.load(path)
-        _best_model_mtime = mtime
-        return _best_model
+# Local preprocessor caches
+_preprocessor_state = None
+_preprocessor_mtime = 0.0
+_preprocessor_lock = threading.Lock()
 
 def get_cached_preprocessor_state(path: str) -> Any:
     global _preprocessor_state, _preprocessor_mtime
@@ -62,28 +57,17 @@ def get_cached_preprocessor_state(path: str) -> Any:
 @router.post("/predict-price", response_model=PricePredictionResponse)
 def predict_price(payload: PricePredictionInput):
     """Predicts optimal retail price using the serialized best model."""
-    best_model_path = os.path.join(TRAINED_MODELS_DIR, "winner.pkl")
-    if not os.path.exists(best_model_path):
-        best_model_path = os.path.join(MODELS_DIR, "best_model.pkl")
-        
-    state_path = os.path.join(TRAINED_MODELS_DIR, "preprocessor_state.pkl")
-    if not os.path.exists(state_path):
-        state_path = os.path.join(MODELS_DIR, "preprocessor_state.pkl")
-        
+    from backend.services.ml_service import get_cached_model, get_winner_model_filename, load_preprocessor_state
+    
     meta_path = os.path.join(TRAINED_MODELS_DIR, "best_model_metadata.json")
     if not os.path.exists(meta_path):
         meta_path = os.path.join(MODELS_DIR, "best_model_metadata.json")
 
-    if not (os.path.exists(best_model_path) and os.path.exists(state_path)):
-        raise HTTPException(
-            status_code=400,
-            detail="Pricing models are not trained yet. Run model training first."
-        )
-
     try:
         # Load model, state, and metadata using high-speed caching
-        model = get_cached_best_model(best_model_path)
-        state = get_cached_preprocessor_state(state_path)
+        winner_file = get_winner_model_filename()
+        model = get_cached_model(winner_file)
+        state = load_preprocessor_state()
         
         best_model_name = "Best Model"
         r2 = 0.8040

@@ -87,18 +87,8 @@ def api_train_models_trigger():
     # Enforce response delay within 1-3 seconds
     time.sleep(1.5)
     
-    winner_path = os.path.join(SAVED_MODELS_DIR, "best_model.pkl")
-    if not os.path.exists(winner_path):
-        winner_path = os.path.join(MODELS_DIR, "best_model.pkl")
-        
-    metrics_path = os.path.join(SAVED_MODELS_DIR, "metrics_comparison.json")
-    if not os.path.exists(metrics_path):
-        metrics_path = os.path.join(MODELS_DIR, "metrics_comparison.json")
-        
-    state_path = os.path.join(SAVED_MODELS_DIR, "preprocessor_state.pkl")
-    if not os.path.exists(state_path):
-        state_path = os.path.join(MODELS_DIR, "preprocessor_state.pkl")
-        
+    from backend.services.ml_service import get_winner_model_filename, get_cached_model, load_preprocessor_state
+    
     if not is_cache_valid():
         # Update progress to failed
         progress_path = os.path.join(SAVED_MODELS_DIR, "training_progress.json")
@@ -122,8 +112,9 @@ def api_train_models_trigger():
         )
         
     try:
-        joblib.load(winner_path)
-        joblib.load(state_path)
+        winner_file = get_winner_model_filename()
+        get_cached_model(winner_file)
+        load_preprocessor_state()
     except Exception as e:
         return JSONResponse(
             status_code=500,
@@ -186,14 +177,8 @@ def api_predict_price(payload: PredictInput):
         "product_description_length": int(payload.description_length)
     }
 
-    state_path = os.path.join(SAVED_MODELS_DIR, "preprocessor_state.pkl")
-    if not os.path.exists(state_path):
-        state_path = os.path.join(MODELS_DIR, "preprocessor_state.pkl")
-        
-    if not os.path.exists(state_path):
-        raise HTTPException(status_code=400, detail="Preprocessor state is missing. Train models first.")
-        
-    state = joblib.load(state_path)
+    from backend.services.ml_service import get_cached_model, get_winner_model_filename, load_preprocessor_state
+    state = load_preprocessor_state()
     
     # Scale input
     df_raw = pd.DataFrame([{
@@ -261,14 +246,8 @@ def api_predict_price(payload: PredictInput):
     try:
         # 1. Best Model mode
         if payload.mode == "best":
-            best_model_path = os.path.join(SAVED_MODELS_DIR, "best_model.pkl")
-            if not os.path.exists(best_model_path):
-                best_model_path = os.path.join(MODELS_DIR, "best_model.pkl")
-                
-            if not os.path.exists(best_model_path):
-                raise FileNotFoundError("Best model file not found.")
-                
-            model = joblib.load(best_model_path)
+            winner_file = get_winner_model_filename()
+            model = get_cached_model(winner_file)
             t_start = time.time()
             pred = float(model.predict(X_scaled)[0])
             inf_time = (time.time() - t_start) * 1000
@@ -329,14 +308,9 @@ def api_predict_price(payload: PredictInput):
             if selected not in model_files:
                 raise HTTPException(status_code=400, detail=f"Invalid model selected: {selected}")
                 
-            path = os.path.join(SAVED_MODELS_DIR, model_files[selected])
-            if not os.path.exists(path):
-                path = os.path.join(MODELS_DIR, model_files[selected])
-                
-            if not os.path.exists(path):
-                raise HTTPException(status_code=400, detail=f"Selected model weights file not found for: {selected}")
-                
-            model = joblib.load(path)
+            from backend.services.ml_service import MODEL_FILE_MAP
+            m_file = MODEL_FILE_MAP.get(selected, "xgboost.pkl")
+            model = get_cached_model(m_file)
             t_start = time.time()
             pred = float(model.predict(X_scaled)[0])
             inf_time = (time.time() - t_start) * 1000
@@ -402,19 +376,19 @@ def api_predict_price(payload: PredictInput):
             predictions = {}
             comparison_table = []
             
-            for name, filename in model_files.items():
-                path = os.path.join(SAVED_MODELS_DIR, filename)
-                if not os.path.exists(path):
-                    path = os.path.join(MODELS_DIR, filename)
-                    
+            from backend.services.ml_service import MODEL_FILE_MAP
+            for name in model_files:
+                m_file = MODEL_FILE_MAP.get(name, "xgboost.pkl")
                 pred_val = 0.0
                 inf_time = 0.0
-                if os.path.exists(path):
-                    model = joblib.load(path)
+                try:
+                    model = get_cached_model(m_file)
                     t_start = time.time()
                     pred = float(model.predict(X_scaled)[0])
                     inf_time = (time.time() - t_start) * 1000
                     pred_val = round(max(0.0, pred), 2)
+                except Exception as e:
+                    print(f"Error predicting {name}: {str(e)}")
                     
                 m = metrics_summary.get(name, {"R2 Score": 0.0, "MSE": 0.0, "RMSE": 0.0, "MAE": 0.0})
                 
@@ -432,13 +406,10 @@ def api_predict_price(payload: PredictInput):
             recommended_price = predictions.get(best_model_name, 0.0)
             
             # Feature explanation
-            best_model_path = os.path.join(SAVED_MODELS_DIR, "best_model.pkl")
-            if not os.path.exists(best_model_path):
-                best_model_path = os.path.join(MODELS_DIR, "best_model.pkl")
-            
             explanations = []
-            if os.path.exists(best_model_path):
-                model = joblib.load(best_model_path)
+            try:
+                winner_file = get_winner_model_filename()
+                model = get_cached_model(winner_file)
                 imp = get_model_importance(model, best_model_name)
                 scaled_row = X_scaled.iloc[0].values
                 contributions = scaled_row * imp
@@ -472,6 +443,8 @@ def api_predict_price(payload: PredictInput):
                                 explanations.append(f"Above-average {feat_friendly.lower()} pushed the prediction upwards.")
                             else:
                                 explanations.append(f"Below-average {feat_friendly.lower()} lowered the predicted price.")
+            except Exception:
+                pass
 
             return {
                 "recommended_price": recommended_price,

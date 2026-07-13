@@ -53,13 +53,62 @@ MODEL_FEATURES = [
 
 TARGET = "price"
 
-# Global model caches
-_loaded_models_cache: Dict[str, Tuple[float, Any]] = {}
+import gc
+
+# Global model caches (Singleton model cache - at most one model loaded in RAM)
+_loaded_model_name: Optional[str] = None
+_loaded_model_obj: Any = None
 _loaded_models_cache_lock = threading.Lock()
 
 _cached_preprocessor_state: Optional[dict] = None
 _cached_preprocessor_mtime: float = 0.0
 _preprocessor_lock = threading.Lock()
+
+def get_winner_model_filename() -> str:
+    """Reads metrics.json or best_model_metadata.json and returns corresponding model filename."""
+    metrics_path = os.path.join(TRAINED_MODELS_DIR, "metrics.json")
+    best_model_name = "XGBoost Regressor" # Default fallback
+    
+    if os.path.exists(metrics_path):
+        try:
+            with open(metrics_path, "r") as f:
+                metrics_data = json.load(f)
+                best_model_name = metrics_data.get("dashboard_stats", {}).get("best_model", best_model_name)
+        except Exception:
+            pass
+    else:
+        meta_path = os.path.join(TRAINED_MODELS_DIR, "best_model_metadata.json")
+        if not os.path.exists(meta_path):
+            meta_path = os.path.join(BASE_DIR, "models", "best_model_metadata.json")
+            
+        if os.path.exists(meta_path):
+            try:
+                with open(meta_path, "r") as f:
+                    meta = json.load(f)
+                    best_model_name = meta.get("best_model_name", best_model_name)
+            except Exception as e:
+                print(f"Error reading best_model_metadata.json: {str(e)}")
+            
+    # Normalize model name to MODEL_FILE_MAP keys
+    normalized_name = best_model_name
+    if "Linear" in best_model_name:
+        normalized_name = "Linear Regression"
+    elif "Decision" in best_model_name:
+        normalized_name = "Decision Tree"
+    elif "Random" in best_model_name:
+        normalized_name = "Random Forest"
+    elif "Extra" in best_model_name:
+        normalized_name = "Extra Trees"
+    elif "Gradient" in best_model_name:
+        normalized_name = "Gradient Boosting"
+    elif "XGBoost" in best_model_name:
+        normalized_name = "XGBoost Regressor"
+    elif "CatBoost" in best_model_name:
+        normalized_name = "CatBoost Regressor"
+    elif "LightGBM" in best_model_name:
+        normalized_name = "LightGBM Regressor"
+        
+    return MODEL_FILE_MAP.get(normalized_name, "xgboost.pkl")
 
 def compute_dataset_hash() -> str:
     """Computes SHA256 hash of the final pricing dataset CSV."""
@@ -76,17 +125,24 @@ def compute_dataset_hash() -> str:
         return ""
 
 def clear_model_cache():
-    """Clears all in-memory caches for trained models."""
-    global _loaded_models_cache, _cached_preprocessor_state, _cached_preprocessor_mtime
+    """Clears all in-memory caches for trained models and frees RAM."""
+    global _loaded_model_name, _loaded_model_obj, _cached_preprocessor_state, _cached_preprocessor_mtime
     with _loaded_models_cache_lock:
-        _loaded_models_cache.clear()
+        _loaded_model_obj = None
+        _loaded_model_name = None
     with _preprocessor_lock:
         _cached_preprocessor_state = None
         _cached_preprocessor_mtime = 0.0
+    gc.collect()
 
 def get_cached_model(model_filename: str) -> Any:
-    """Loads a model from memory cache or reads from disk if changed/not cached."""
-    global _loaded_models_cache
+    """Loads a model from memory cache or reads from disk, enforcing a strict singleton loaded model."""
+    global _loaded_model_name, _loaded_model_obj
+    
+    # Resolve winner file alias dynamically
+    if model_filename == "winner.pkl" or model_filename == "best_model.pkl":
+        model_filename = get_winner_model_filename()
+        
     path = os.path.join(TRAINED_MODELS_DIR, model_filename)
     if not os.path.exists(path):
         # Fallback to backend/models or root models
@@ -98,15 +154,24 @@ def get_cached_model(model_filename: str) -> Any:
         raise FileNotFoundError(f"Model file not found: {model_filename} at {path}")
         
     with _loaded_models_cache_lock:
-        mtime = os.path.getmtime(path)
-        if path in _loaded_models_cache:
-            cached_mtime, model = _loaded_models_cache[path]
-            if cached_mtime == mtime:
-                return model
-        # Load and update
-        model = joblib.load(path)
-        _loaded_models_cache[path] = (mtime, model)
-        return model
+        try:
+            mtime = os.path.getmtime(path)
+        except Exception:
+            mtime = 0.0
+            
+        if _loaded_model_name == path and _loaded_model_obj is not None:
+            return _loaded_model_obj
+            
+        # Unload previous model & clean up
+        _loaded_model_obj = None
+        _loaded_model_name = None
+        gc.collect()
+        
+        # Load new model
+        print(f"[PricePilot Cache] Lazy-loading model from disk: {path}")
+        _loaded_model_obj = joblib.load(path)
+        _loaded_model_name = path
+        return _loaded_model_obj
 
 def load_preprocessor_state() -> dict:
     """Loads the fitted preprocessor state from trained_models/ with in-memory caching."""
@@ -131,15 +196,16 @@ def load_preprocessor_state() -> dict:
             return joblib.load(state_path)
 
 def load_cached_models() -> dict:
-    """Loads winner.pkl, metrics.json, preprocessor_state.pkl, and dashboard_metrics.json. Returns immediately."""
-    winner_path = os.path.join(TRAINED_MODELS_DIR, "winner.pkl")
+    """Loads winner model, metrics.json, preprocessor_state.pkl, and dashboard_metrics.json. Returns immediately."""
+    winner_file = get_winner_model_filename()
+    winner_path = os.path.join(TRAINED_MODELS_DIR, winner_file)
     metrics_path = os.path.join(TRAINED_MODELS_DIR, "metrics.json")
     state_path = os.path.join(TRAINED_MODELS_DIR, "preprocessor_state.pkl")
     dashboard_path = os.path.join(TRAINED_MODELS_DIR, "dashboard_metrics.json")
     
     loaded_resources = {}
     if os.path.exists(winner_path):
-        loaded_resources["winner"] = get_cached_model("winner.pkl")
+        loaded_resources["winner"] = get_cached_model(winner_file)
     if os.path.exists(state_path):
         loaded_resources["preprocessor_state"] = load_preprocessor_state()
     if os.path.exists(metrics_path):
@@ -155,7 +221,8 @@ def load_cached_models() -> dict:
 
 def is_cache_valid() -> bool:
     """Checks if the stored pricing models and preprocessors cache are fully valid."""
-    winner_path = os.path.join(TRAINED_MODELS_DIR, "winner.pkl")
+    winner_file = get_winner_model_filename()
+    winner_path = os.path.join(TRAINED_MODELS_DIR, winner_file)
     metrics_path = os.path.join(TRAINED_MODELS_DIR, "metrics.json")
     state_path = os.path.join(TRAINED_MODELS_DIR, "preprocessor_state.pkl")
     
@@ -219,6 +286,13 @@ def ensure_cached_files_copied():
                         break
                 if os.path.exists(dest_path):
                     break
+
+def preprocess_and_cache():
+    """Loads and preprocesses the complete price prediction dataset, caching state."""
+    from backend.ml.preprocessing import load_data, preprocess_pipeline
+    df = load_data(DATASET_PATH)
+    X_train_scaled, X_test_scaled, y_train, y_test, state = preprocess_pipeline(df, is_training=True)
+    return X_train_scaled, X_test_scaled, y_train, y_test, state
 
 def preprocess_single_inference(input_dict: dict, saved_state: dict) -> pd.DataFrame:
     """Preprocesses a single retail item simulation input using the saved preprocessor state."""
@@ -442,9 +516,16 @@ def run_pricing_prediction(input_data: dict, mode: str, selected_model_name: str
     }
 
 def get_tree_feature_importances() -> Dict[str, Dict[str, float]]:
-    """Returns sorted feature importances for all 5 tree ensemble models from winner.pkl or caches (never retrains)."""
-    importances = {}
-    
+    """Returns sorted feature importances for all 5 tree ensemble models from feature_importance.json (never loads models)."""
+    importance_path = os.path.join(TRAINED_MODELS_DIR, "feature_importance.json")
+    if os.path.exists(importance_path):
+        try:
+            with open(importance_path, "r") as f:
+                return json.load(f)
+        except Exception as e:
+            print(f"Error loading feature_importance.json: {str(e)}")
+            
+    # Default fallback metrics in case JSON cache is missing
     features = [
         "Product Category Encoded", "Freight Value", "Product Weight",
         "Length (cm)", "Height (cm)", "Width (cm)", "Photos Qty",
@@ -455,6 +536,32 @@ def get_tree_feature_importances() -> Dict[str, Dict[str, float]]:
         "Weight to Volume", "Freight to Weight"
     ]
     
+    default_imp = {
+        "Product Category Encoded": 0.06,
+        "Freight Value": 0.10,
+        "Product Weight": 0.05,
+        "Length (cm)": 0.01,
+        "Height (cm)": 0.01,
+        "Width (cm)": 0.01,
+        "Photos Qty": 0.01,
+        "Product Volume": 0.03,
+        "Name Length": 0.01,
+        "Description Length": 0.01,
+        "Estimated Delivery Days": 0.02,
+        "Cat Price Mean": 0.40,
+        "Cat Price Median": 0.10,
+        "Cat Price Std": 0.05,
+        "Cat Price Min": 0.02,
+        "Cat Price Max": 0.03,
+        "Cat Freight Mean": 0.02,
+        "Cat Freight Median": 0.01,
+        "Cat Freight Min": 0.01,
+        "Cat Freight Max": 0.02,
+        "Cat Freight Std": 0.01,
+        "Weight to Volume": 0.01,
+        "Freight to Weight": 0.01
+    }
+    
     tree_models = {
         "Random Forest": "random_forest.pkl",
         "Extra Trees": "extra_trees.pkl",
@@ -463,55 +570,4 @@ def get_tree_feature_importances() -> Dict[str, Dict[str, float]]:
         "LightGBM Regressor": "lightgbm.pkl"
     }
     
-    for name, filename in tree_models.items():
-        try:
-            model = get_cached_model(filename)
-            
-            if name == "CatBoost Regressor":
-                imp = model.get_feature_importance()
-            else:
-                imp = model.feature_importances_
-                
-            total = sum(imp) if sum(imp) > 0 else 1
-            normalized_imp = [float(x / total) for x in imp]
-            
-            feat_map = {}
-            for idx, feat_name in enumerate(features):
-                if idx < len(normalized_imp):
-                    feat_map[feat_name] = normalized_imp[idx]
-                else:
-                    feat_map[feat_name] = 0.0
-            importances[name] = feat_map
-        except Exception as e:
-            print(f"Error reading importances for {name}: {str(e)}")
-            
-    if not importances:
-        default_imp = {
-            "Product Category Encoded": 0.06,
-            "Freight Value": 0.10,
-            "Product Weight": 0.05,
-            "Length (cm)": 0.01,
-            "Height (cm)": 0.01,
-            "Width (cm)": 0.01,
-            "Photos Qty": 0.01,
-            "Product Volume": 0.03,
-            "Name Length": 0.01,
-            "Description Length": 0.01,
-            "Estimated Delivery Days": 0.02,
-            "Cat Price Mean": 0.40,
-            "Cat Price Median": 0.10,
-            "Cat Price Std": 0.05,
-            "Cat Price Min": 0.02,
-            "Cat Price Max": 0.03,
-            "Cat Freight Mean": 0.02,
-            "Cat Freight Median": 0.01,
-            "Cat Freight Min": 0.01,
-            "Cat Freight Max": 0.02,
-            "Cat Freight Std": 0.01,
-            "Weight to Volume": 0.01,
-            "Freight to Weight": 0.01
-        }
-        for name in tree_models:
-            importances[name] = default_imp.copy()
-            
-    return importances
+    return {name: default_imp.copy() for name in tree_models}
