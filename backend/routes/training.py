@@ -19,25 +19,57 @@ router = APIRouter(prefix="/api")
 
 @router.post("/train")
 def api_train_models(payload: TrainRequest):
-    """Checks files, loads cached models, and returns success immediately. Never trains."""
-    # Ensure cached files are unified and copied if they exist anywhere in saved_models or models
+    """Checks dataset hash; skips training if matches cached hash, otherwise triggers sequential model training."""
+    from backend.services.ml_service import (
+        compute_dataset_hash,
+        get_winner_model_filename,
+        get_cached_model,
+        load_preprocessor_state,
+        HASH_PATH
+    )
+    from models.train_all_models import train_and_compare_all
+    
+    # Ensure cached files are copied if they exist
     ensure_cached_files_copied()
     
-    # Enforce response delay within 1-3 seconds (e.g. 1.5 seconds)
-    time.sleep(1.5)
+    # Calculate dataset hash
+    current_hash = compute_dataset_hash()
     
-    winner_path = os.path.join(TRAINED_MODELS_DIR, "winner.pkl")
-    metrics_path = os.path.join(TRAINED_MODELS_DIR, "metrics.json")
-    state_path = os.path.join(TRAINED_MODELS_DIR, "preprocessor_state.pkl")
+    # Read cached hash
+    cached_hash = ""
+    if os.path.exists(HASH_PATH):
+        try:
+            with open(HASH_PATH, "r") as f:
+                cached_hash = json.load(f).get("hash", "")
+        except Exception:
+            pass
+            
+    # Check if cache is valid in general
+    cache_valid = is_cache_valid()
     
-    if not is_cache_valid():
-        # Update progress status so UI status remains clean
+    if current_hash == cached_hash and cache_valid:
+        print("[PricePilot Route] Dataset hash matches cached hash. Skipping training.")
+        metrics_data = load_metrics_file()
+        
+        # Enforce response delay within 1-3 seconds (e.g. 1.5 seconds)
+        time.sleep(1.5)
+        
+        # Write completed status to progress path for UI polling success
+        trained_list = []
+        for m_name, m_val in metrics_data.get("models", {}).items():
+            trained_list.append({
+                "model": m_name,
+                "status": "completed",
+                "time": m_val.get("Train Time", 0.0),
+                "r2": m_val.get("R2 Score", 0.0)
+            })
+            
         progress_data = {
-            "status": "failed",
+            "status": "completed",
             "current_model": "None",
-            "progress_percentage": 0.0,
-            "trained_models": [],
-            "logs": ["Pre-trained models not found. Please train locally and upload."]
+            "progress_percentage": 100.0,
+            "trained_models": trained_list,
+            "logs": ["Dataset hash matches. Models loaded successfully from cache."]
         }
         try:
             with open(PROGRESS_PATH, "w") as f:
@@ -45,52 +77,86 @@ def api_train_models(payload: TrainRequest):
         except Exception:
             pass
             
-        return JSONResponse(
-            status_code=400,
-            content={
-                "status": "error",
-                "message": "Pre-trained models not found."
+        # Unload any model after check to free RAM
+        from backend.services.ml_service import clear_model_cache
+        clear_model_cache()
+        
+        best_model = metrics_data.get("dashboard_stats", {}).get("best_model", "XGBoost Regressor")
+        best_metrics = metrics_data.get("models", {}).get(best_model, {})
+        return {
+            "status": "success",
+            "message": "Already trained. Loaded cached metrics and models.",
+            "best_model": best_model,
+            "best_metrics": best_metrics
+        }
+    else:
+        print("[PricePilot Route] Dataset changed or cache invalid. Starting sequential training pipeline...")
+        # Write initial running status
+        progress_data = {
+            "status": "running",
+            "current_model": "Initializing",
+            "progress_percentage": 10.0,
+            "trained_models": [],
+            "logs": ["Dataset changed. Triggering sequential model fitting..."]
+        }
+        try:
+            with open(PROGRESS_PATH, "w") as f:
+                json.dump(progress_data, f, indent=4)
+        except Exception:
+            pass
+            
+        try:
+            results = train_and_compare_all()
+            
+            # Write final completed status
+            metrics_data = load_metrics_file()
+            trained_list = []
+            for m_name, m_val in metrics_data.get("models", {}).items():
+                trained_list.append({
+                    "model": m_name,
+                    "status": "completed",
+                    "time": m_val.get("Train Time", 0.0),
+                    "r2": m_val.get("R2 Score", 0.0)
+                })
+                
+            progress_data = {
+                "status": "completed",
+                "current_model": "None",
+                "progress_percentage": 100.0,
+                "trained_models": trained_list,
+                "logs": ["Models trained successfully from scratch."]
             }
-        )
-        
-    try:
-        # Load winner.pkl, load metrics.json, load preprocessor_state.pkl to verify
-        joblib.load(winner_path)
-        metrics_data = load_metrics_file()
-        load_preprocessor_state()
-    except Exception as e:
-        return JSONResponse(
-            status_code=500,
-            content={
-                "status": "error",
-                "message": f"Failed to load cached model files: {str(e)}"
+            try:
+                with open(PROGRESS_PATH, "w") as f:
+                    json.dump(progress_data, f, indent=4)
+            except Exception:
+                pass
+                
+            # Clear caches to free RAM
+            from backend.services.ml_service import clear_model_cache
+            clear_model_cache()
+            
+            return {
+                "status": "success",
+                "message": "Models trained successfully.",
+                "best_model": results["best_model"],
+                "best_metrics": results["best_metrics"]
             }
-        )
-        
-    # Write completed status to progress path for UI polling success
-    trained_list = []
-    for m_name, m_val in metrics_data.get("models", {}).items():
-        trained_list.append({
-            "model": m_name,
-            "status": "completed",
-            "time": m_val.get("Train Time", 0.0),
-            "r2": m_val.get("R2 Score", 0.0)
-        })
-        
-    progress_data = {
-        "status": "completed",
-        "current_model": "None",
-        "progress_percentage": 100.0,
-        "trained_models": trained_list,
-        "logs": ["Models loaded successfully from cache."]
-    }
-    try:
-        with open(PROGRESS_PATH, "w") as f:
-            json.dump(progress_data, f, indent=4)
-    except Exception:
-        pass
-        
-    return {"status": "success", "message": "Models loaded successfully from cache."}
+        except Exception as e:
+            # Update progress status so UI status remains clean
+            progress_data = {
+                "status": "failed",
+                "current_model": "None",
+                "progress_percentage": 0.0,
+                "trained_models": [],
+                "logs": [f"Training failed: {str(e)}"]
+            }
+            try:
+                with open(PROGRESS_PATH, "w") as f:
+                    json.dump(progress_data, f, indent=4)
+            except Exception:
+                pass
+            raise HTTPException(status_code=500, detail=f"Training pipeline execution failed: {str(e)}")
 
 @router.get("/train/status")
 def api_get_train_status():
