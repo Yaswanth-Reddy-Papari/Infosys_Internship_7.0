@@ -4,6 +4,7 @@ from typing import List, Optional
 class TrainRequest(BaseModel):
     mode: str = Field(default="compare", description="single or compare")
     selected_model: Optional[str] = Field(default="", description="Name of the model if mode is single")
+    user_email: Optional[str] = Field(default="guest@pricepilot.ai", description="Email of the logged in user")
 
 class TrainedModelSummary(BaseModel):
     model: str

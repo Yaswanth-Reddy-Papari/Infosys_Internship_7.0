@@ -1,4 +1,5 @@
 from pydantic import BaseModel, Field
+from typing import List, Optional
 
 class DemandForecastInput(BaseModel):
     category: str = Field(..., example="cama_mesa_banho")
@@ -10,3 +11,27 @@ class DemandForecastResponse(BaseModel):
     predicted_demand: int
     trend: str
     previous_orders: int
+
+class DailyDemandPoint(BaseModel):
+    date: str
+    demand: int
+
+class ForecastDemandPoint(BaseModel):
+    date: str
+    demand: int
+    lower_ci: float
+    upper_ci: float
+
+class TimeSeriesForecastResponse(BaseModel):
+    status: str
+    historical_data: List[DailyDemandPoint]
+    forecast_data: List[ForecastDemandPoint]
+    total_forecast_sales: int
+    max_demand: int
+    min_demand: int
+    average_demand: float
+    peak_demand_date: str
+    lowest_demand_date: str
+    growth_pct: float
+    accuracy_pct: Optional[float] = None
+    model_used: str

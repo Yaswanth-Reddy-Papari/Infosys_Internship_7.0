@@ -60,7 +60,7 @@ const RevenueOptimizer = ({ categories }) => {
       }
 
       const data = await response.json();
-      setResult(data);
+      setResult(data.success !== undefined && data.data !== undefined ? data.data : data);
     } catch (err) {
       setError(err.message || "Failed to connect to backend server. Make sure server is trained and running.");
     } finally {
@@ -70,7 +70,7 @@ const RevenueOptimizer = ({ categories }) => {
 
   // Chart data
   const chartData = result ? [
-    { name: 'Current Revenue', revenue: result.current_revenue, fill: '#8b5cf6' },
+    { name: 'Current Revenue', revenue: result.current_revenue, fill: '#0098f3' },
     { name: 'Optimized Revenue', revenue: result.optimized_revenue, fill: '#06b6d4' }
   ] : [];
 

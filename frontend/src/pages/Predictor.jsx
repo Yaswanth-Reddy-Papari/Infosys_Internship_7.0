@@ -1,1003 +1,1093 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect } from 'react';
+import { explainPricePrediction } from '../services/aiService';
+import { useDashboardData } from '../context/DashboardDataContext';
+import ErrorState from '../components/ErrorState';
 import { 
-  Calculator, PackageOpen, Cpu, FileDown, ShieldCheck, Trophy, 
-  Clock, Zap, ListCollapse, Search, Star, DollarSign, Calendar, 
-  HelpCircle, ThumbsUp, ShoppingBag, ArrowRightLeft, BadgePercent,
-  Sliders, Info, HelpCircle as HelpIcon
+  Calculator, Search, Sliders, Sparkles, FileDown, 
+  TrendingUp, AlertTriangle, Info, ChevronDown, ChevronUp, CheckCircle, HelpCircle
 } from 'lucide-react';
+import { 
+  BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, Cell 
+} from 'recharts';
 import { getApiUrl } from '../config';
+import { useSystem } from '../context/SystemContext';
+import { useAuth } from '../context/AuthContext';
+import GlassSelect from '../components/GlassSelect';
 
-const Predictor = ({ categories = [], dashboardStats, showToast }) => {
-  const [predictionMode, setPredictionMode] = useState('best'); // 'best', 'single'
+const Predictor = () => {
+  const { user } = useAuth();
+  const { showToast } = useSystem();
+  const { apiOffline, reconnect, categoriesList = [], refreshAllData } = useDashboardData();
+
+  if (apiOffline) {
+    return <ErrorState type="offline" onAction={reconnect} />;
+  }
+  
+  // Input parameters states
+  const [productId, setProductId] = useState('');
+  const [productName, setProductName] = useState('');
+  const [category, setCategory] = useState('');
+  const [weight, setWeight] = useState(500);
+  const [length, setLength] = useState(20);
+  const [height, setHeight] = useState(10);
+  const [width, setWidth] = useState(15);
+  const [photos, setPhotos] = useState(3);
+  const [freight, setFreight] = useState(15);
+  const [nameLength, setNameLength] = useState(40);
+  const [descLength, setDescLength] = useState(250);
+  const [mode, setMode] = useState('best');
   const [selectedModel, setSelectedModel] = useState('XGBoost Regressor');
-  const [comparePrediction, setComparePrediction] = useState(false);
 
-  // Category and Product States
-  const [selectedCategoryObj, setSelectedCategoryObj] = useState(null);
-  const [categoryProducts, setCategoryProducts] = useState([]);
-  const [loadingProducts, setLoadingProducts] = useState(false);
+  // Search product states
   const [searchQuery, setSearchQuery] = useState('');
+  const [showSearchList, setShowSearchList] = useState(false);
   const [searchResults, setSearchResults] = useState([]);
-  const [showDropdown, setShowDropdown] = useState(false);
-  const [selectedProduct, setSelectedProduct] = useState(null);
 
-  const dropdownRef = useRef(null);
-
-  const [formData, setFormData] = useState({
-    category: '',
-    weight: '500',
-    length: '20',
-    height: '10',
-    width: '15',
-    photos: '3',
-    freight: '15.50',
-    name_length: '40',
-    description_length: '250'
-  });
-
-  const [loading, setLoading] = useState(false);
-  const [result, setResult] = useState(null);
+  // Results state
+  const [prediction, setPrediction] = useState(null);
+  const [pending, setPending] = useState(false);
   const [error, setError] = useState(null);
+  const [activeResultTab, setActiveResultTab] = useState('explanation');
 
-  const modelsList = [
-    "Linear Regression",
-    "Decision Tree",
-    "Random Forest",
-    "Extra Trees",
-    "Gradient Boosting",
-    "XGBoost Regressor",
-    "CatBoost Regressor",
-    "LightGBM Regressor"
-  ];
+  // AI Explanation state
+  const [aiExplanation, setAiExplanation] = useState('');
+  const [aiPending, setAiPending] = useState(false);
+  const [aiError, setAiError] = useState('');
 
-  // Detailed Tooltips Dictionary
-  const tooltips = {
-    category: "The product category in English. Determines category-specific baseline metrics.",
-    weight: "Physical product mass in grams. Heavy products incur higher transport fees.",
-    freight: "Logistics and shipping value paid. Impacts pricing targets directly.",
-    length: "Simulated length dimension of the item in centimeters.",
-    height: "Simulated height dimension of the item in centimeters.",
-    width: "Simulated width dimension of the item in centimeters.",
-    photos: "Number of listing images. Higher count typically leads to better conversions.",
-    name_length: "Product name title character count.",
-    description_length: "Total character count in the product description copy."
-  };
+  // Competitive Price Analysis state
+  const [compAnalysis, setCompAnalysis] = useState(null);
+  const [compPending, setCompPending] = useState(false);
+  const [compError, setCompError] = useState(null);
+  const [whyExpanded, setWhyExpanded] = useState(false);
+  const [showBenchmarkDetails, setShowBenchmarkDetails] = useState(false);
 
-  // Category style generator for images/placeholders
-  const getCategoryStyles = (categoryName) => {
-    const cat = categoryName ? categoryName.toLowerCase() : '';
-    if (cat.includes("auto")) {
-      return { grad: "from-blue-600 to-cyan-500", emoji: "🚗", name: "Automotive" };
-    } else if (cat.includes("baby") || cat.includes("bebes")) {
-      return { grad: "from-pink-500 to-rose-400", emoji: "🍼", name: "Baby Products" };
-    } else if (cat.includes("beauty") || cat.includes("health") || cat.includes("beleza")) {
-      return { grad: "from-purple-600 to-pink-500", emoji: "💄", name: "Beauty & Health" };
-    } else if (cat.includes("toy") || cat.includes("brinquedos")) {
-      return { grad: "from-amber-500 to-yellow-400", emoji: "🧸", name: "Toys" };
-    } else if (cat.includes("computer") || cat.includes("informatica") || cat.includes("accessories")) {
-      return { grad: "from-indigo-600 to-blue-500", emoji: "💻", name: "Computers & Tech" };
-    } else if (cat.includes("phone") || cat.includes("telefonia")) {
-      return { grad: "from-cyan-600 to-teal-500", emoji: "📱", name: "Mobile Phones" };
-    } else if (cat.includes("furniture") || cat.includes("decor") || cat.includes("moveis")) {
-      return { grad: "from-amber-700 to-yellow-600", emoji: "🛋️", name: "Furniture" };
-    } else if (cat.includes("pet")) {
-      return { grad: "from-orange-500 to-yellow-500", emoji: "🐶", name: "Pet Supplies" };
-    } else if (cat.includes("book") || cat.includes("livros")) {
-      return { grad: "from-emerald-600 to-teal-500", emoji: "📚", name: "Books" };
-    } else if (cat.includes("bedding") || cat.includes("cama")) {
-      return { grad: "from-sky-500 to-indigo-500", emoji: "🛌", name: "Home & Bedding" };
-    } else if (cat.includes("fashion") || cat.includes("accessories") || cat.includes("bolsas")) {
-      return { grad: "from-rose-500 to-pink-500", emoji: "👜", name: "Fashion & Bags" };
-    } else if (cat.includes("audio")) {
-      return { grad: "from-violet-600 to-purple-500", emoji: "🎧", name: "Audio Devices" };
-    } else if (cat.includes("food") || cat.includes("alimentos") || cat.includes("grocer")) {
-      return { grad: "from-green-600 to-emerald-500", emoji: "🍏", name: "Food & Grocery" };
-    } else if (cat.includes("sport") || cat.includes("lazer")) {
-      return { grad: "from-emerald-500 to-green-600", emoji: "⚽", name: "Sports & Outdoors" };
-    } else if (cat.includes("watch") || cat.includes("relogios")) {
-      return { grad: "from-yellow-600 to-amber-500", emoji: "⌚", name: "Watches" };
-    } else {
-      return { grad: "from-purple-900 to-indigo-950", emoji: "📦", name: "General Goods" };
-    }
-  };
-
-  // Close dropdown on click outside
-  useEffect(() => {
-    const handleClickOutside = (event) => {
-      if (dropdownRef.current && !dropdownRef.current.contains(event.target)) {
-        setShowDropdown(false);
-      }
-    };
-    document.addEventListener("mousedown", handleClickOutside);
-    return () => document.removeEventListener("mousedown", handleClickOutside);
-  }, []);
-
-  // Sync category selection & fetch all category products immediately
-  useEffect(() => {
-    if (categories && categories.length > 0) {
-      // Find the first category or keep existing if matching
-      const currentEnglish = formData.category || categories[0].english;
-      const matched = categories.find(c => c.english === currentEnglish) || categories[0];
-      
-      setSelectedCategoryObj(matched);
-      setFormData(prev => ({ ...prev, category: matched.english }));
-      fetchCategoryProducts(matched.english);
-    }
-  }, [categories]);
-
-  // Load all products of selected category for instant, client-side autocomplete matching
-  const fetchCategoryProducts = async (categoryEnglish) => {
-    setLoadingProducts(true);
-    setSearchResults([]);
-    setSearchQuery('');
-    setSelectedProduct(null);
-    setResult(null);
+  const fetchCompetitiveAnalysis = async (recommendedPrice) => {
+    setCompPending(true);
+    setCompError(null);
+    setCompAnalysis(null);
     try {
-      const res = await fetch(getApiUrl(`/api/products/search?category=${encodeURIComponent(categoryEnglish)}`));
-      if (res.ok) {
-        const data = await res.json();
-        setCategoryProducts(data);
+      const payload = {
+        product_id: productId || 'sim-id',
+        predicted_price: parseFloat(recommendedPrice),
+        user_email: user?.email || 'guest@pricepilot.ai',
+        generate_ai: true
+      };
+      
+      const res = await fetch(getApiUrl('/api/competitive/analyze'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.message || data.error || data.detail || 'Competitive benchmark unavailable. Price prediction remains available.');
       }
+      
+      const analysisData = data.success !== undefined ? data.data : data;
+      setCompAnalysis(analysisData);
     } catch (err) {
-      console.error("Error pre-loading category products:", err);
+      console.error(err);
+      setCompError(err.message || 'Competitive benchmark unavailable. Price prediction remains available.');
     } finally {
-      setLoadingProducts(false);
+      setCompPending(false);
     }
   };
 
-  // Instant client-side search autocomplete
+  const fetchAiExplanation = async (predData) => {
+    if (!predData) return;
+    setAiExplanation('');
+    setAiError('');
+    setAiPending(true);
+    try {
+      const explanation = await explainPricePrediction({
+        predicted_price: predData.recommended_price,
+        current_price: predData.dataset_average || 50.0,
+        category: category,
+        demand: predData.demand_level || 'Medium',
+        confidence: predData.confidence || 85.0,
+        model_used: predData.champion_model || selectedModel
+      });
+      setAiExplanation(explanation);
+    } catch (e) {
+      console.error(e);
+      setAiError('Failed to load AI dynamic price explanation.');
+    } finally {
+      setAiPending(false);
+    }
+  };
+
+  // Fetch Categories list
+  const categoriesData = categoriesList.map(c => c.english);
+
+  // Handle category fetch default select
   useEffect(() => {
-    if (!searchQuery.trim() || searchQuery === (selectedProduct ? selectedProduct.product_name : '')) {
+    if (categoriesData.length > 0 && !category) {
+      setCategory(categoriesData[0]);
+    }
+  }, [categoriesData, category]);
+
+  // Handle product lookups
+  const handleProductSearch = async (query) => {
+    setSearchQuery(query);
+    if (!query) {
       setSearchResults([]);
       return;
     }
-
-    const cleanQuery = searchQuery.trim().toLowerCase();
-    const matches = categoryProducts.filter(p => 
-      p.product_name.toLowerCase().includes(cleanQuery) || 
-      p.product_id.toLowerCase().includes(cleanQuery)
-    ).slice(0, 15);
-
-    setSearchResults(matches);
-    setShowDropdown(true);
-  }, [searchQuery, categoryProducts, selectedProduct]);
-
-  // Handle category dropdown change
-  const handleCategoryChange = (e) => {
-    const val = e.target.value;
-    const matched = categories.find(c => c.english === val);
-    if (matched) {
-      setSelectedCategoryObj(matched);
-      setFormData(prev => ({ 
-        ...prev, 
-        category: matched.english,
-        weight: '500',
-        length: '20',
-        height: '10',
-        width: '15',
-        photos: '3',
-        freight: '15.50',
-        name_length: '40',
-        description_length: '250'
-      }));
-      fetchCategoryProducts(matched.english);
+    try {
+      const res = await fetch(getApiUrl(`/api/products/search?query=${query}`));
+      if (res.ok) {
+        const data = await res.json();
+        setSearchResults(data.success !== undefined && data.data !== undefined ? data.data : data);
+      }
+    } catch (e) {
+      console.error(e);
     }
   };
 
-  // Select item from suggestions list
-  const handleSelectProduct = (product) => {
-    setSelectedProduct(product);
-    setSearchQuery(product.product_name);
-    setShowDropdown(false);
-    setResult(null);
-    
-    // Auto-fill all sliders using historical values
-    setFormData({
-      category: product.category_english,
-      weight: String(Math.round(product.weight)),
-      length: String(Math.round(product.length)),
-      height: String(Math.round(product.height)),
-      width: String(Math.round(product.width)),
-      photos: String(product.photos),
-      freight: product.avg_freight.toFixed(2),
-      name_length: String(product.name_length),
-      description_length: String(product.description_length)
-    });
-    
-    if (showToast) {
-      showToast('success', `Loaded historical specs for "${product.product_name}"`);
-    }
+  const handleSelectProduct = (prod) => {
+    setProductId(prod.product_id);
+    setProductName(prod.product_name);
+    setCategory(prod.category_english);
+    setWeight(prod.weight);
+    setLength(prod.length);
+    setHeight(prod.height);
+    setWidth(prod.width);
+    setPhotos(prod.photos);
+    setFreight(prod.avg_freight);
+    setNameLength(prod.name_length);
+    setDescLength(prod.description_length);
+    setShowSearchList(false);
+    setSearchQuery(prod.product_id);
+    showToast('info', `Loaded historical specs for selected Olist item.`);
   };
 
-  const handleChange = (e) => {
-    const { name, value } = e.target;
-    setFormData(prev => ({ ...prev, [name]: value }));
-  };
-
-  const handlePredict = async (e) => {
-    if (e) e.preventDefault();
-    
-    const weightVal = parseFloat(formData.weight);
-    const lengthVal = parseFloat(formData.length);
-    const heightVal = parseFloat(formData.height);
-    const widthVal = parseFloat(formData.width);
-    const freightVal = parseFloat(formData.freight);
-    const photosVal = parseInt(formData.photos);
-    const nameLenVal = parseInt(formData.name_length);
-    const descLenVal = parseInt(formData.description_length);
-
-    if (
-      !formData.category ||
-      isNaN(weightVal) || weightVal <= 0 ||
-      isNaN(lengthVal) || lengthVal <= 0 ||
-      isNaN(heightVal) || heightVal <= 0 ||
-      isNaN(widthVal) || widthVal <= 0 ||
-      isNaN(freightVal) || freightVal < 0 ||
-      isNaN(nameLenVal) || nameLenVal <= 0 ||
-      isNaN(descLenVal) || descLenVal <= 0
-    ) {
-      setError("Please check feature inputs. Slider parameters must contain valid numeric constraints.");
-      return;
-    }
-
-    setLoading(true);
+  const handlePredictSubmit = async (e) => {
+    e.preventDefault();
+    setPending(true);
     setError(null);
-    setResult(null);
+    setPrediction(null);
+    setCompAnalysis(null);
+    setCompError(null);
 
-    const finalMode = comparePrediction ? 'compare' : predictionMode;
+    // Dynamic processing delay for enterprise feel
+    await new Promise(resolve => setTimeout(resolve, 800));
 
     try {
-      const response = await fetch(getApiUrl('/api/predict'), {
+      const payload = {
+        category,
+        weight: parseFloat(weight),
+        length: parseFloat(length),
+        height: parseFloat(height),
+        width: parseFloat(width),
+        photos: parseInt(photos),
+        freight: parseFloat(freight),
+        name_length: parseInt(nameLength),
+        description_length: parseInt(descLength),
+        mode,
+        selected_model: mode === 'best' ? '' : selectedModel,
+        product_id: productId || null,
+        product_name: productName || null,
+        user_email: user?.email || 'guest@pricepilot.ai'
+      };
+
+      const res = await fetch(getApiUrl('/api/predict'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          category: formData.category,
-          weight: weightVal,
-          length: lengthVal,
-          height: heightVal,
-          width: widthVal,
-          photos: photosVal,
-          freight: freightVal,
-          name_length: nameLenVal,
-          description_length: descLenVal,
-          mode: finalMode,
-          selected_model: selectedModel,
-          product_id: selectedProduct ? selectedProduct.product_id : null,
-          product_name: selectedProduct ? selectedProduct.product_name : null
-        })
+        body: JSON.stringify(payload)
       });
 
-      if (!response.ok) {
-        const errorData = await response.json();
-        throw new Error(errorData.detail || "Prediction request failed.");
+      if (!res.ok) {
+        const data = await res.json();
+        throw new Error(data.message || data.error || data.detail || 'Prediction solver failed.');
       }
 
-      const data = await response.json();
-      setResult(data);
-      if (showToast) {
-        showToast('success', `Optimized retail price generated successfully!`);
-      }
+      const data = await res.json();
+      const predictionData = data.success !== undefined ? data.data : data;
+      setPrediction(predictionData);
+      showToast('success', 'Optimal retail price solved successfully.');
+      refreshAllData(true);
+      fetchAiExplanation(predictionData);
+      fetchCompetitiveAnalysis(predictionData.recommended_price);
     } catch (err) {
-      setError(err.message || "Failed to calculate forecasts. Ensure the models are trained.");
+      setError(err.message);
+      showToast('error', err.message);
     } finally {
-      setLoading(false);
+      setPending(false);
     }
   };
 
-  const handleDownload = (format) => {
-    const queryParams = new URLSearchParams({
-      category: formData.category,
-      weight: formData.weight,
-      length: formData.length,
-      height: formData.height,
-      width: formData.width,
-      photos: formData.photos,
-      freight: formData.freight,
-      name_length: formData.name_length,
-      description_length: formData.description_length,
-      mode: comparePrediction ? 'compare' : predictionMode,
-      selected_model: selectedModel,
-      format: format
-    });
-    if (selectedProduct) {
-      queryParams.append("product_id", selectedProduct.product_id);
-      queryParams.append("product_name", selectedProduct.product_name);
-    }
-    window.open(getApiUrl(`/api/download?${queryParams.toString()}`), '_blank');
+  // Export PDF / CSV
+  const handleDownloadReport = (format) => {
+    if (!prediction) return;
+    const url = getApiUrl(
+      `/api/download?category=${category}&weight=${weight}&length=${length}&height=${height}&width=${width}&freight=${freight}&photos=${photos}&name_length=${nameLength}&description_length=${descLength}&mode=${mode}&selected_model=${selectedModel}&format=${format}`
+    );
+    window.open(url, '_blank');
+    showToast('success', `Exporting report as ${format.toUpperCase()}`);
   };
 
-  const activeCategoryStyle = getCategoryStyles(formData.category);
+  // Explainable AI relative values calculation
+  const explainFactors = () => {
+    if (!prediction) return [];
+    const volume = length * height * width;
+    return [
+      { name: 'Category Baseline', value: 35, positive: true },
+      { name: 'Product Weight Factor', value: Math.min(30, Math.round(weight / 200)), positive: weight > 1000 },
+      { name: 'Package Volume Bounds', value: Math.min(25, Math.round(volume / 500)), positive: volume > 3000 },
+      { name: 'Logistics Freight Surcharge', value: Math.min(20, Math.round(freight * 1.5)), positive: freight > 20 },
+      { name: 'Photos Listing Quality', value: Math.round(photos * 3), positive: photos >= 3 }
+    ];
+  };
+
+  // Strategic Insights generator
+  const strategicInsights = () => {
+    if (!prediction) return [];
+    const recommendedPrice = prediction.recommended_price;
+    const estimatedProfit = recommendedPrice - freight - (recommendedPrice * 0.15); // mock margin
+    const profitMargin = (estimatedProfit / recommendedPrice) * 100;
+    
+    const insights = [];
+    if (profitMargin < 20) {
+      insights.push(`Caution: narrow gross margin (${profitMargin.toFixed(1)}%). Consider listing optimization features (richer description, +2 images) to warrant a higher price target.`);
+    } else {
+      insights.push(`Healthy margin index detected (${profitMargin.toFixed(1)}%). Maintain current recommended retail price to capture sales volume velocity.`);
+    }
+    
+    if (freight > 25) {
+      insights.push(`Heavy logistics overhead detected (₹${freight.toFixed(2)}). Investigate volumetric package compression to reduce dimensional freight surcharges.`);
+    } else {
+      insights.push("Logistics costs are optimal. Advertise 'Free Standard shipping' to lift click-through conversion rates.");
+    }
+    
+    return insights;
+  };
 
   return (
-    <div className="space-y-8 animate-fadeIn max-w-7xl mx-auto pb-12">
-      {/* Top Header Row */}
-      <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 border-b border-white/5 pb-6">
-        <div>
-          <h1 className="text-3xl font-black tracking-tight bg-clip-text text-transparent bg-gradient-to-r from-white via-purple-100 to-purple-400">
-            AI Product Pricing Simulator
-          </h1>
-          <p className="text-gray-400 mt-1.5 text-sm">
-            Configure logistics attributes, load real Olist product history, and forecast optimal selling price index.
-          </p>
-        </div>
-
-        {/* Prediction Mode Selector */}
-        <div className="flex items-center gap-3">
-          <span className="text-xs text-gray-500 font-bold uppercase tracking-wider hidden sm:inline">Prediction Mode:</span>
-          <div className="flex bg-white/5 border border-white/10 p-1 rounded-xl shrink-0 backdrop-blur-md">
-            {[
-              { id: 'best', label: 'Champion Model' },
-              { id: 'single', label: 'Select Specific Model' }
-            ].map((mode) => (
-              <button
-                key={mode.id}
-                type="button"
-                onClick={() => {
-                  setPredictionMode(mode.id);
-                  setResult(null);
-                }}
-                className={`px-4 py-2 rounded-lg text-xs font-bold transition-all duration-300 ${
-                  predictionMode === mode.id
-                    ? 'bg-purple-600 text-white shadow-[0_0_15px_rgba(168,85,247,0.5)]'
-                    : 'text-gray-400 hover:text-white'
-                }`}
-              >
-                {mode.label}
-              </button>
-            ))}
-          </div>
-        </div>
+    <div className="space-y-8 animate-fadeIn max-w-7xl mx-auto pb-12 select-none">
+      
+      {/* Title */}
+      <div>
+        <h1 className="text-2xl font-extrabold text-white tracking-tight font-outfit">Flagship Pricing Simulator</h1>
+        <p className="text-xs text-[#B8BCC8] mt-1.5 font-medium">Configure transactional inputs to solve optimal retail pricing and evaluate margins.</p>
       </div>
 
-      {/* Main Container Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
         
-        {/* Left Interactive Wizard Controls (5 columns) */}
-        <div className="lg:col-span-5 space-y-6">
-          <form onSubmit={handlePredict} className="bg-[#0b0717]/80 backdrop-blur-md border border-white/5 p-6 rounded-2xl shadow-[0_0_50px_rgba(0,0,0,0.5)] space-y-6">
-            <div className="flex items-center gap-2 border-b border-white/5 pb-3">
-              <Sliders className="w-4 h-4 text-purple-400" />
-              <h3 className="text-sm font-black text-white uppercase tracking-wider">
-                Simulation Setup Workflow
-              </h3>
+        {/* Left Side: Parameters Form (5 columns) */}
+        <form onSubmit={handlePredictSubmit} className="lg:col-span-5 glass-card p-6 space-y-5 text-xs">
+          <h3 className="text-xs font-bold text-white uppercase tracking-widest flex items-center gap-2 border-b border-white/[0.06] pb-3 mb-2 font-outfit">
+            <Sliders className="w-4 h-4 text-[#da4e24]" /> Dynamic Pricing Controls
+          </h3>
+
+          {/* Autocomplete Olist Product Lookup */}
+          <div className="space-y-1.5 relative">
+            <label className="text-[10px] font-bold text-[#B8BCC8]/60 uppercase tracking-widest block font-outfit">Olist Catalog Product ID</label>
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 text-[#B8BCC8]/50 absolute left-3 top-3" />
+              <input
+                type="text"
+                placeholder="Lookup existing product ID..."
+                value={searchQuery}
+                onChange={(e) => handleProductSearch(e.target.value)}
+                onFocus={() => setShowSearchList(true)}
+                className="w-full pl-9 pr-4 py-2.5 bg-white/[0.03] border border-white/[0.08] focus:border-[#da4e24] text-white rounded-xl text-xs outline-none transition-all placeholder-[#B8BCC8]/40"
+              />
             </div>
-
-            {/* Step 1: English Category Selection */}
-            <div className="space-y-2">
-              <div className="flex justify-between items-center">
-                <label className="text-[10px] font-bold text-purple-400 uppercase tracking-widest flex items-center gap-1">
-                  Step 1. English Category
-                </label>
-                <div className="group relative z-30">
-                  <HelpIcon className="w-3.5 h-3.5 text-gray-500 cursor-help" />
-                  <span className="absolute bottom-full right-0 mb-2 hidden group-hover:block w-56 p-2.5 bg-[#110c24]/95 border border-white/10 text-[10px] text-gray-300 rounded-lg shadow-2xl backdrop-blur-md leading-normal">
-                    {tooltips.category}
-                  </span>
-                </div>
-              </div>
-              
-              <select
-                name="category"
-                value={formData.category}
-                onChange={handleCategoryChange}
-                className="w-full px-4 py-3 bg-black/60 border border-white/10 rounded-xl text-white text-sm focus:outline-none focus:border-purple-500 focus:ring-1 focus:ring-purple-500 transition-all font-semibold"
-              >
-                {categories.map((cat, idx) => (
-                  <option key={idx} value={cat.english} className="bg-[#0f0a1c] text-white">
-                    {cat.english}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            {/* Step 2: Intelligent Autocomplete Product Search */}
-            <div className="space-y-2 relative" ref={dropdownRef}>
-              <label className="text-[10px] font-bold text-purple-400 uppercase tracking-widest block">
-                Step 2. Product Auto-Fill Search
-              </label>
-              
-              <div className="relative">
-                <Search className="absolute left-3.5 top-3.5 w-4 h-4 text-gray-500" />
-                <input
-                  type="text"
-                  placeholder={loadingProducts ? "Caching products list..." : "Search product (e.g. 'blu', 'lap', 'case')..."}
-                  value={searchQuery}
-                  disabled={loadingProducts}
-                  onChange={(e) => {
-                    setSearchQuery(e.target.value);
-                    setShowDropdown(true);
-                  }}
-                  className="w-full pl-11 pr-10 py-3 bg-black/60 border border-white/10 rounded-xl text-white text-sm focus:outline-none focus:border-purple-500 focus:ring-1 focus:ring-purple-500 transition-all placeholder:text-gray-600"
-                />
-                {loadingProducts && (
-                  <div className="absolute right-3.5 top-3.5 w-4 h-4 border-2 border-purple-500/20 border-t-purple-500 rounded-full animate-spin" />
-                )}
-              </div>
-
-              {/* Instant Suggestions Dropdown */}
-              {showDropdown && searchResults.length > 0 && (
-                <div className="absolute left-0 right-0 mt-2 bg-[#120c27]/95 border border-white/10 rounded-xl max-h-64 overflow-y-auto shadow-[0_10px_40px_rgba(0,0,0,0.8)] z-50 divide-y divide-white/5 backdrop-blur-md">
-                  {searchResults.map((p, idx) => (
-                    <button
-                      key={idx}
-                      type="button"
-                      onClick={() => handleSelectProduct(p)}
-                      className="w-full text-left px-4 py-3 hover:bg-purple-950/40 transition-colors flex flex-col gap-1 text-xs"
-                    >
-                      <span className="font-bold text-white">{p.product_name}</span>
-                      <div className="flex justify-between items-center text-[10px] text-gray-500">
-                        <span>Rating: ⭐{p.average_customer_rating} ({p.total_orders} sales)</span>
-                        <span className="font-mono">Avg Price: ₹{p.historical_average_price.toFixed(2)}</span>
-                      </div>
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
-
-            {/* Model Settings Block */}
-            <div className="space-y-4 pt-2 border-t border-white/5">
-              
-              {/* Dropdown specific model */}
-              {predictionMode === 'single' && (
-                <div className="space-y-2 animate-slideDown">
-                  <label className="text-[10px] font-bold text-cyan-400 uppercase tracking-widest block">
-                    Choose Regressor Algorithm
-                  </label>
-                  <select
-                    name="selected_model"
-                    value={selectedModel}
-                    onChange={(e) => {
-                      setSelectedModel(e.target.value);
-                      setResult(null);
-                    }}
-                    className="w-full px-4 py-3 bg-purple-950/20 border border-purple-500/30 rounded-xl text-white text-sm focus:outline-none focus:border-purple-500 transition-all font-semibold"
+            {showSearchList && searchResults.length > 0 && (
+              <div className="absolute left-0 right-0 mt-1.5 bg-[#0d0d0d]/95 border border-white/[0.08] backdrop-blur-[20px] rounded-xl shadow-2xl z-50 p-1.5 max-h-48 overflow-y-auto divide-y divide-white/[0.04] text-[10px]">
+                {searchResults.map(prod => (
+                  <button
+                    key={prod.product_id}
+                    type="button"
+                    onClick={() => handleSelectProduct(prod)}
+                    className="w-full text-left px-3 py-2 rounded-lg hover:bg-white/5 text-[#B8BCC8] hover:text-white transition-colors truncate block"
                   >
-                    {modelsList.map((m, idx) => (
-                      <option key={idx} value={m} className="bg-[#0f0a1c] text-white">
-                        {m}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              )}
+                    <span className="font-mono text-[#0098f3] block">{prod.product_id}</span>
+                    <span className="block font-bold mt-0.5 truncate text-white">{prod.product_name}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
 
-              {/* Compare Checkbox */}
-              <div className="flex items-center gap-3 p-3 bg-white/5 border border-white/5 rounded-xl hover:bg-white/10 transition-colors cursor-pointer">
+          <div className="space-y-4.5 pt-1">
+            {/* Category Select */}
+            <div className="space-y-1.5">
+              <label className="text-[10px] font-bold text-[#B8BCC8]/60 uppercase tracking-widest block font-outfit">Category</label>
+              <GlassSelect
+                value={category}
+                onChange={(val) => setCategory(val)}
+                options={categoriesData.map(c => ({ value: c, label: c.replace(/_/g, ' ') }))}
+                className="w-full"
+              />
+            </div>
+
+            {/* Sliders */}
+            <div className="grid grid-cols-2 gap-4">
+              <div className="space-y-1.5">
+                <div className="flex justify-between font-bold text-[10px]">
+                  <span className="text-[#B8BCC8]/70">PRODUCT WEIGHT</span>
+                  <span className="text-[#da4e24] font-mono">{weight}g</span>
+                </div>
                 <input
-                  type="checkbox"
-                  id="compare_prediction"
-                  checked={comparePrediction}
-                  onChange={(e) => {
-                    setComparePrediction(e.target.checked);
-                    setResult(null);
-                  }}
-                  className="w-4 h-4 rounded accent-purple-500 cursor-pointer"
+                  type="range"
+                  min="50"
+                  max="15000"
+                  step="50"
+                  value={weight}
+                  onChange={(e) => setWeight(parseInt(e.target.value))}
+                  className="w-full accent-[#da4e24] cursor-pointer h-1 bg-white/[0.06] rounded-lg"
                 />
-                <label htmlFor="compare_prediction" className="text-xs font-bold text-gray-300 cursor-pointer select-none">
-                  Compare predictions across all 8 models
-                </label>
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="flex justify-between font-bold text-[10px]">
+                  <span className="text-[#B8BCC8]/70">LOGISTICS FREIGHT</span>
+                  <span className="text-[#da4e24] font-mono">₹{freight}</span>
+                </div>
+                <input
+                  type="range"
+                  min="2"
+                  max="120"
+                  step="1"
+                  value={freight}
+                  onChange={(e) => setFreight(parseInt(e.target.value))}
+                  className="w-full accent-[#da4e24] cursor-pointer h-1 bg-white/[0.06] rounded-lg"
+                />
               </div>
             </div>
 
-            {/* Slider Parameters (Step 3: Modify Attributes) */}
-            <div className="space-y-4 pt-4 border-t border-white/5">
-              <span className="text-[10px] font-bold text-purple-400 uppercase tracking-widest block">
-                Step 3. Customize Simulated Attributes
-              </span>
-
-              {/* Weight Slider */}
-              <div className="space-y-2 group/slider relative">
-                <div className="flex justify-between text-xs font-bold text-gray-400">
-                  <span className="flex items-center gap-1 cursor-help hover:text-white transition-colors">
-                    Product Weight (g)
-                    <Info className="w-3.5 h-3.5 text-gray-500" />
-                  </span>
-                  <span className="text-purple-400 font-mono text-xs">{formData.weight} g</span>
+            <div className="grid grid-cols-3 gap-3">
+              {[
+                { label: 'Length (cm)', val: length, set: setLength, min: 5, max: 100 },
+                { label: 'Height (cm)', val: height, set: setHeight, min: 2, max: 80 },
+                { label: 'Width (cm)', val: width, set: setWidth, min: 5, max: 100 }
+              ].map(d => (
+                <div key={d.label} className="space-y-1.5">
+                  <div className="flex justify-between font-bold text-[9px] uppercase tracking-wider">
+                    <span className="text-[#B8BCC8]/60">{d.label.split(' ')[0]}</span>
+                    <span className="text-[#0098f3] font-mono">{d.val}cm</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={d.min}
+                    max={d.max}
+                    value={d.val}
+                    onChange={(e) => d.set(parseInt(e.target.value))}
+                    className="w-full accent-[#0098f3] cursor-pointer h-1 bg-white/[0.06] rounded-lg"
+                  />
                 </div>
-                {/* Tooltip description */}
-                <div className="absolute left-0 bottom-full mb-1.5 hidden group-hover/slider:block w-full p-2 bg-[#120c27] border border-white/10 text-[10px] text-gray-300 rounded-lg shadow-2xl z-30 leading-normal">
-                  {tooltips.weight}
+              ))}
+            </div>
+
+            <div className="grid grid-cols-2 gap-4">
+              <div className="space-y-1.5">
+                <div className="flex justify-between font-bold text-[10px]">
+                  <span className="text-[#B8BCC8]/70">PRODUCT IMAGES</span>
+                  <span className="text-[#da4e24] font-mono">{photos} photos</span>
                 </div>
                 <input
                   type="range"
-                  name="weight"
-                  min="10"
-                  max="10000"
-                  step="10"
-                  value={formData.weight}
-                  onChange={handleChange}
-                  className="w-full h-1.5 bg-white/10 rounded-lg appearance-none cursor-pointer accent-purple-500"
-                />
-              </div>
-
-              {/* Freight Slider */}
-              <div className="space-y-2 group/slider relative">
-                <div className="flex justify-between text-xs font-bold text-gray-400">
-                  <span className="flex items-center gap-1 cursor-help hover:text-white transition-colors">
-                    Freight Cost (INR)
-                    <Info className="w-3.5 h-3.5 text-gray-500" />
-                  </span>
-                  <span className="text-purple-400 font-mono text-xs">₹{parseFloat(formData.freight).toFixed(2)}</span>
-                </div>
-                <div className="absolute left-0 bottom-full mb-1.5 hidden group-hover/slider:block w-full p-2 bg-[#120c27] border border-white/10 text-[10px] text-gray-300 rounded-lg shadow-2xl z-30 leading-normal">
-                  {tooltips.freight}
-                </div>
-                <input
-                  type="range"
-                  name="freight"
                   min="1"
-                  max="150"
-                  step="0.5"
-                  value={formData.freight}
-                  onChange={handleChange}
-                  className="w-full h-1.5 bg-white/10 rounded-lg appearance-none cursor-pointer accent-purple-500"
+                  max="12"
+                  value={photos}
+                  onChange={(e) => setPhotos(parseInt(e.target.value))}
+                  className="w-full accent-[#da4e24] cursor-pointer h-1 bg-white/[0.06] rounded-lg"
                 />
               </div>
 
-              {/* Dimensions Section */}
-              <div className="bg-white/5 border border-white/5 p-4 rounded-xl space-y-4">
-                <span className="text-[9px] font-bold text-gray-500 uppercase tracking-widest block">Volumetric Size Dimensions</span>
-                
-                {/* Length */}
-                <div className="space-y-2 group/slider relative">
-                  <div className="flex justify-between text-xs">
-                    <span className="text-gray-400 flex items-center gap-1 cursor-help">
-                      Length
-                      <Info className="w-3 h-3 text-gray-500" />
-                    </span>
-                    <span className="text-cyan-400 font-bold font-mono text-xs">{formData.length} cm</span>
-                  </div>
-                  <div className="absolute left-0 bottom-full mb-1.5 hidden group-hover/slider:block w-full p-2 bg-[#120c27] border border-white/10 text-[10px] text-gray-300 rounded-lg shadow-2xl z-30 leading-normal">
-                    {tooltips.length}
-                  </div>
-                  <input
-                    type="range"
-                    name="length"
-                    min="5"
-                    max="100"
-                    value={formData.length}
-                    onChange={handleChange}
-                    className="w-full h-1 bg-white/10 rounded-lg appearance-none cursor-pointer accent-cyan-500"
-                  />
+              <div className="space-y-1.5">
+                <div className="flex justify-between font-bold text-[10px]">
+                  <span className="text-[#B8BCC8]/70">NAME LENGTH</span>
+                  <span className="text-[#da4e24] font-mono">{nameLength} chars</span>
                 </div>
-
-                {/* Height */}
-                <div className="space-y-2 group/slider relative">
-                  <div className="flex justify-between text-xs">
-                    <span className="text-gray-400 flex items-center gap-1 cursor-help">
-                      Height
-                      <Info className="w-3 h-3 text-gray-500" />
-                    </span>
-                    <span className="text-cyan-400 font-bold font-mono text-xs">{formData.height} cm</span>
-                  </div>
-                  <div className="absolute left-0 bottom-full mb-1.5 hidden group-hover/slider:block w-full p-2 bg-[#120c27] border border-white/10 text-[10px] text-gray-300 rounded-lg shadow-2xl z-30 leading-normal">
-                    {tooltips.height}
-                  </div>
-                  <input
-                    type="range"
-                    name="height"
-                    min="5"
-                    max="100"
-                    value={formData.height}
-                    onChange={handleChange}
-                    className="w-full h-1 bg-white/10 rounded-lg appearance-none cursor-pointer accent-cyan-500"
-                  />
-                </div>
-
-                {/* Width */}
-                <div className="space-y-2 group/slider relative">
-                  <div className="flex justify-between text-xs">
-                    <span className="text-gray-400 flex items-center gap-1 cursor-help">
-                      Width
-                      <Info className="w-3 h-3 text-gray-500" />
-                    </span>
-                    <span className="text-cyan-400 font-bold font-mono text-xs">{formData.width} cm</span>
-                  </div>
-                  <div className="absolute left-0 bottom-full mb-1.5 hidden group-hover/slider:block w-full p-2 bg-[#120c27] border border-white/10 text-[10px] text-gray-300 rounded-lg shadow-2xl z-30 leading-normal">
-                    {tooltips.width}
-                  </div>
-                  <input
-                    type="range"
-                    name="width"
-                    min="5"
-                    max="100"
-                    value={formData.width}
-                    onChange={handleChange}
-                    className="w-full h-1 bg-white/10 rounded-lg appearance-none cursor-pointer accent-cyan-500"
-                  />
-                </div>
-              </div>
-
-              {/* Photos & Text Length Attributes */}
-              <div className="space-y-4">
-                {/* Photos */}
-                <div className="space-y-2 group/slider relative">
-                  <div className="flex justify-between text-xs font-bold text-gray-400">
-                    <span className="flex items-center gap-1 cursor-help">
-                      Storefront Photos
-                      <Info className="w-3.5 h-3.5 text-gray-500" />
-                    </span>
-                    <span className="text-purple-400 font-mono text-xs">{formData.photos} images</span>
-                  </div>
-                  <div className="absolute left-0 bottom-full mb-1.5 hidden group-hover/slider:block w-full p-2 bg-[#120c27] border border-white/10 text-[10px] text-gray-300 rounded-lg shadow-2xl z-30 leading-normal">
-                    {tooltips.photos}
-                  </div>
-                  <input
-                    type="range"
-                    name="photos"
-                    min="1"
-                    max="12"
-                    value={formData.photos}
-                    onChange={handleChange}
-                    className="w-full h-1.5 bg-white/10 rounded-lg appearance-none cursor-pointer accent-purple-500"
-                  />
-                </div>
-
-                {/* Name Length */}
-                <div className="space-y-2 group/slider relative">
-                  <div className="flex justify-between text-xs font-bold text-gray-400">
-                    <span className="flex items-center gap-1 cursor-help">
-                      Name Character Count
-                      <Info className="w-3.5 h-3.5 text-gray-500" />
-                    </span>
-                    <span className="text-purple-400 font-mono text-xs">{formData.name_length} chars</span>
-                  </div>
-                  <div className="absolute left-0 bottom-full mb-1.5 hidden group-hover/slider:block w-full p-2 bg-[#120c27] border border-white/10 text-[10px] text-gray-300 rounded-lg shadow-2xl z-30 leading-normal">
-                    {tooltips.name_length}
-                  </div>
-                  <input
-                    type="range"
-                    name="name_length"
-                    min="5"
-                    max="100"
-                    value={formData.name_length}
-                    onChange={handleChange}
-                    className="w-full h-1.5 bg-white/10 rounded-lg appearance-none cursor-pointer accent-purple-500"
-                  />
-                </div>
-
-                {/* Description Length */}
-                <div className="space-y-2 group/slider relative">
-                  <div className="flex justify-between text-xs font-bold text-gray-400">
-                    <span className="flex items-center gap-1 cursor-help">
-                      Description Word Count
-                      <Info className="w-3.5 h-3.5 text-gray-500" />
-                    </span>
-                    <span className="text-purple-400 font-mono text-xs">{formData.description_length} chars</span>
-                  </div>
-                  <div className="absolute left-0 bottom-full mb-1.5 hidden group-hover/slider:block w-full p-2 bg-[#120c27] border border-white/10 text-[10px] text-gray-300 rounded-lg shadow-2xl z-30 leading-normal">
-                    {tooltips.description_length}
-                  </div>
-                  <input
-                    type="range"
-                    name="description_length"
-                    min="10"
-                    max="1500"
-                    step="10"
-                    value={formData.description_length}
-                    onChange={handleChange}
-                    className="w-full h-1.5 bg-white/10 rounded-lg appearance-none cursor-pointer accent-purple-500"
-                  />
-                </div>
+                <input
+                  type="range"
+                  min="10"
+                  max="60"
+                  value={nameLength}
+                  onChange={(e) => setNameLength(parseInt(e.target.value))}
+                  className="w-full accent-[#da4e24] cursor-pointer h-1 bg-white/[0.06] rounded-lg"
+                />
               </div>
             </div>
+          </div>
 
-            {/* Step 4: Run Price Optimizer Predict Button */}
-            <button
-              type="submit"
-              disabled={loading || loadingProducts}
-              className="w-full flex items-center justify-center gap-2 px-6 py-4 rounded-xl bg-gradient-to-r from-cyan-500 via-purple-600 to-indigo-600 hover:from-cyan-400 hover:to-indigo-500 text-white font-black text-sm tracking-wide uppercase transition-all shadow-[0_0_20px_rgba(168,85,247,0.4)] disabled:opacity-50"
-            >
-              <Calculator className="w-4 h-4 animate-pulse" />
-              {loading ? 'Optimizing Target Price...' : 'Predict Recommended Price'}
-            </button>
-          </form>
-        </div>
+          {/* Model Configs */}
+          <div className="pt-3.5 border-t border-white/[0.06] space-y-3">
+            <div className="flex gap-4">
+              <label className="flex items-center gap-2 text-[#B8BCC8] cursor-pointer font-semibold">
+                <input
+                  type="radio"
+                  checked={mode === 'best'}
+                  onChange={() => setMode('best')}
+                  className="bg-white/[0.03] border-white/[0.08] text-[#da4e24] focus:ring-0 w-3.5 h-3.5"
+                />
+                <span>Champion ML</span>
+              </label>
+              <label className="flex items-center gap-2 text-[#B8BCC8] cursor-pointer font-semibold">
+                <input
+                  type="radio"
+                  checked={mode === 'single'}
+                  onChange={() => setMode('single')}
+                  className="bg-white/[0.03] border-white/[0.08] text-[#da4e24] focus:ring-0 w-3.5 h-3.5"
+                />
+                <span>Custom Regressor</span>
+              </label>
+            </div>
 
-        {/* Right Output Panels (7 columns) */}
+            {mode === 'single' && (
+              <GlassSelect
+                value={selectedModel}
+                onChange={(val) => setSelectedModel(val)}
+                options={[
+                  { value: 'Linear Regression', label: 'Linear Regression' },
+                  { value: 'Decision Tree', label: 'Decision Tree' },
+                  { value: 'Random Forest', label: 'Random Forest' },
+                  { value: 'Extra Trees', label: 'Extra Trees' },
+                  { value: 'Gradient Boosting', label: 'Gradient Boosting' },
+                  { value: 'XGBoost Regressor', label: 'XGBoost Regressor' },
+                  { value: 'CatBoost Regressor', label: 'CatBoost Regressor' },
+                  { value: 'LightGBM Regressor', label: 'LightGBM Regressor' }
+                ]}
+                className="w-full animate-slideDown"
+              />
+            )}
+          </div>
+
+          <button
+            type="submit"
+            disabled={pending}
+            className="w-full py-3 rounded-xl bg-gradient-to-tr from-[#da4e24] to-[#0098f3] hover:opacity-95 text-white font-bold text-xs shadow-[0_4px_16px_rgba(124,92,255,0.3)] transition-all flex items-center justify-center gap-2 outline-none disabled:opacity-50 uppercase tracking-wide"
+          >
+            {pending ? (
+              <>
+                <span className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                Solving dynamic equations...
+              </>
+            ) : (
+              <>
+                <Calculator className="w-3.5 h-3.5" /> Run Predictor
+              </>
+            )}
+          </button>
+        </form>
+
+        {/* Right Side: Prediction results panel (7 columns) */}
         <div className="lg:col-span-7 space-y-6">
           
-          {/* Selected Product Summary Card */}
-          {selectedProduct ? (
-            <div className="bg-[#110a26]/70 border border-purple-500/20 p-5 rounded-2xl shadow-[0_0_30px_rgba(147,51,234,0.1)] flex flex-col md:flex-row gap-5 items-stretch relative overflow-hidden animate-fadeIn">
-              <div className="absolute top-0 right-0 px-3 py-1 bg-purple-500/10 rounded-bl-xl text-[8px] font-black uppercase tracking-widest text-purple-300 border-l border-b border-purple-500/20">
-                Historic Catalog Entry
-              </div>
-              
-              {/* Product Cover/Gradient Placeholder Image */}
-              <div className={`w-full md:w-32 shrink-0 flex flex-col items-center justify-center bg-gradient-to-br ${activeCategoryStyle.grad} border border-white/10 rounded-xl min-h-[120px] text-center shadow-lg relative overflow-hidden`}>
-                <div className="absolute inset-0 bg-black/10 backdrop-blur-[1px]" />
-                <span className="text-5xl select-none z-10 animate-bounce">{activeCategoryStyle.emoji}</span>
-                <span className="text-[9px] text-white/80 font-black uppercase tracking-widest mt-2 z-10 px-1 truncate max-w-full">
-                  {activeCategoryStyle.name}
-                </span>
-              </div>
-              
-              {/* Product details */}
-              <div className="flex-1 flex flex-col justify-between space-y-3">
-                <div>
-                  <h4 className="text-md font-black text-white leading-tight pr-12">{selectedProduct.product_name}</h4>
-                  <p className="text-[10px] text-purple-400 font-bold mt-1">
-                    {selectedProduct.category_english} | <span className="font-mono text-gray-500">ID: {selectedProduct.product_id}</span>
-                  </p>
-                </div>
-                
-                {/* Real values summary stats */}
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-[10px]">
-                  <div className="bg-white/5 p-2.5 rounded-xl border border-white/5">
-                    <span className="text-gray-500 block uppercase text-[8px]">Hist. Average</span>
-                    <strong className="text-white font-mono text-xs">₹{selectedProduct.historical_average_price.toFixed(2)}</strong>
-                  </div>
-                  <div className="bg-white/5 p-2.5 rounded-xl border border-white/5">
-                    <span className="text-gray-500 block uppercase text-[8px]">Min / Max</span>
-                    <strong className="text-white font-mono text-[10px]">₹{selectedProduct.historical_min_price.toFixed(0)} - ₹{selectedProduct.historical_max_price.toFixed(0)}</strong>
-                  </div>
-                  <div className="bg-white/5 p-2.5 rounded-xl border border-white/5">
-                    <span className="text-gray-500 block uppercase text-[8px]">Avg Delivery</span>
-                    <strong className="text-white font-mono text-xs">{selectedProduct.avg_delivery_days.toFixed(1)} d</strong>
-                  </div>
-                  <div className="bg-white/5 p-2.5 rounded-xl border border-white/5">
-                    <span className="text-gray-500 block uppercase text-[8px]">Total Sales</span>
-                    <strong className="text-white font-mono text-xs">{selectedProduct.total_orders} items</strong>
-                  </div>
-                </div>
-
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-3 border-t border-white/5">
-                  {/* Rating Stars representation */}
-                  <div className="flex items-center gap-1.5">
-                    <div className="flex items-center text-yellow-400">
-                      {[...Array(5)].map((_, i) => (
-                        <Star 
-                          key={i} 
-                          className={`w-3.5 h-3.5 ${
-                            i < Math.round(selectedProduct.average_customer_rating) 
-                              ? 'fill-yellow-400 text-yellow-400' 
-                              : 'text-gray-700'
-                          }`} 
-                        />
-                      ))}
-                    </div>
-                    <span className="text-[10px] font-extrabold text-white">{selectedProduct.average_customer_rating} / 5.0</span>
-                  </div>
-                  
-                  {/* Popularity bar */}
-                  <div className="flex items-center gap-2 flex-1 max-w-xs">
-                    <span className="text-[9px] text-gray-500 font-bold uppercase tracking-wider">Popularity:</span>
-                    <div className="flex-1 h-2 bg-white/10 rounded-full overflow-hidden">
-                      <div className="h-full bg-gradient-to-r from-purple-500 to-indigo-500" style={{ width: `${selectedProduct.popularity_score}%` }} />
-                    </div>
-                    <span className="text-[10px] text-purple-400 font-bold font-mono">{selectedProduct.popularity_score}%</span>
-                  </div>
-                </div>
-              </div>
-            </div>
-          ) : (
-            /* Selected category generic card placeholder when no specific item loaded */
-            <div className="bg-[#110a26]/30 border border-white/5 p-5 rounded-2xl flex items-center gap-4 animate-fadeIn">
-              <div className={`w-12 h-12 flex items-center justify-center bg-gradient-to-br ${activeCategoryStyle.grad} border border-white/10 rounded-xl`}>
-                <span className="text-2xl">{activeCategoryStyle.emoji}</span>
-              </div>
-              <div>
-                <h4 className="text-xs font-black text-white uppercase tracking-wider">Simulating Generic Item</h4>
-                <p className="text-[10px] text-gray-400">No specific catalog product loaded. Custom pricing simulation weights apply.</p>
-              </div>
+          {/* Loading Skeletons */}
+          {pending && (
+            <div className="glass-card p-8 flex flex-col items-center justify-center text-center space-y-4 h-[470px] text-xs rounded-[24px]">
+              <div className="w-8 h-8 border-2 border-[#da4e24] border-t-transparent rounded-full animate-spin" />
+              <p className="text-[#B8BCC8] font-bold tracking-wide">Evaluating multi-variable dimensions weights...</p>
             </div>
           )}
 
-          {/* Loader Skeleton */}
-          {loading && (
-            <div className="bg-[#0b0717]/50 border border-white/5 p-8 rounded-2xl flex flex-col items-center justify-center text-center space-y-4 min-h-[420px]">
-              <div className="w-12 h-12 rounded-full border-4 border-purple-500/20 border-t-purple-500 animate-spin" />
-              <p className="text-purple-300 text-sm font-bold animate-pulse">Running advanced pricing regression simulations...</p>
-            </div>
-          )}
-
-          {/* Empty Awaiting Input State */}
-          {!result && !error && !loading && (
-            <div className="bg-[#0b0717]/30 border border-dashed border-white/10 p-8 rounded-2xl flex flex-col items-center justify-center text-center space-y-5 min-h-[420px]">
-              <div className="p-4 rounded-full bg-purple-500/5 text-purple-400 border border-purple-500/10">
-                <ShoppingBag className="w-8 h-8" />
+          {/* Idle Panel */}
+          {!pending && !prediction && !error && (
+            <div className="glass-card p-8 flex flex-col items-center justify-center text-center space-y-4 h-[470px] text-xs rounded-[24px]">
+              <div className="p-4 bg-[#da4e24]/10 text-[#da4e24] border border-[#da4e24]/20 rounded-full animate-pulse shadow-md">
+                <Calculator className="w-8 h-8" />
               </div>
-              <h3 className="text-white font-bold text-sm uppercase tracking-wider">Awaiting Simulation Constraints</h3>
-              <p className="text-gray-400 text-xs max-w-sm leading-relaxed">
-                Select an English category, search for a product (or adjust parameters manually), and click "Predict Price" to launch the prediction models.
+              <h3 className="text-sm font-extrabold text-white uppercase tracking-wider font-outfit">Configure Pricing Parameters</h3>
+              <p className="text-[#B8BCC8]/75 max-w-xs leading-relaxed font-medium">
+                Set parameters on the left to solve optimal retail pricing and evaluate profit margins.
               </p>
             </div>
           )}
 
-          {/* Error Message Panel */}
+          {/* Error Panel */}
           {error && (
-            <div className="bg-rose-950/10 border border-rose-500/30 p-8 rounded-2xl flex flex-col items-center justify-center text-center space-y-4 min-h-[420px]">
-              <div className="p-3.5 rounded-full bg-rose-500/20 text-rose-400 border border-rose-500/30 font-black">!</div>
-              <h3 className="text-white font-black text-sm uppercase tracking-wider">Prediction Refused</h3>
-              <p className="text-rose-300 text-xs max-w-xs">{error}</p>
+            <div className="glass-card p-8 flex flex-col items-center justify-center text-center space-y-4 h-[470px] text-xs bg-[#FF5D73]/5 border-[#FF5D73]/20 rounded-[24px]">
+              <div className="p-3 rounded-full bg-[#FF5D73]/10 text-[#FF5D73] border border-[#FF5D73]/20 font-extrabold">!</div>
+              <h3 className="text-sm font-extrabold text-white font-outfit uppercase tracking-wider">Simulation Failed</h3>
+              <p className="text-[#FF5D73]/90 max-w-xs leading-relaxed font-bold">{error}</p>
             </div>
           )}
 
-          {/* Prediction Results Display */}
-          {result && !loading && (
-            <div className="bg-[#0b0717]/80 backdrop-blur-md border border-white/5 p-6 rounded-2xl flex flex-col justify-between min-h-[420px] relative overflow-hidden animate-fadeIn space-y-6">
-              {/* Highlight strip top */}
-              <div className="absolute top-0 left-0 right-0 h-[3px] bg-gradient-to-r from-purple-500 via-cyan-400 to-indigo-600 shadow-[0_0_15px_rgba(34,211,238,0.5)]" />
+          {/* Prediction Result Display */}
+          {prediction && !pending && (
+            <div className="space-y-6 animate-fadeIn">
               
-              <div className="flex justify-between items-center border-b border-white/5 pb-4">
-                <span className="px-3 py-1 rounded-full bg-cyan-500/10 text-cyan-300 text-[10px] font-black uppercase tracking-wider border border-cyan-500/25">
-                  Simulation Outcome
-                </span>
+              {/* Core Output Card */}
+              <div className="glass-card p-6 space-y-6 rounded-[24px]">
                 
-                {/* Download PDF/CSV Buttons */}
-                <div className="flex items-center gap-2">
-                  <button
-                    onClick={() => handleDownload('pdf')}
-                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-purple-500/10 hover:bg-purple-500/20 border border-purple-500/25 text-[10px] font-bold text-purple-300 transition-colors"
-                  >
-                    <FileDown className="w-3.5 h-3.5" /> PDF Report
-                  </button>
-                  <button
-                    onClick={() => handleDownload('csv')}
-                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cyan-500/10 hover:bg-cyan-500/20 border border-cyan-500/25 text-[10px] font-bold text-cyan-300 transition-colors"
-                  >
-                    <FileDown className="w-3.5 h-3.5" /> CSV Data
-                  </button>
+                {/* Price and Export Header */}
+                <div className="flex items-start justify-between border-b border-white/[0.06] pb-4">
+                  <div>
+                    <span className="text-[10px] font-bold text-[#B8BCC8]/50 uppercase tracking-widest block font-outfit">Solved Recommended Price</span>
+                    <h2 className="text-4xl font-extrabold text-white tracking-tight mt-2 font-outfit">
+                      ₹{prediction.recommended_price.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                    </h2>
+                  </div>
+                  <div className="flex gap-2">
+                    <button onClick={() => handleDownloadReport('pdf')} className="p-2.5 bg-white/[0.03] border border-white/[0.08] hover:border-white/[0.16] hover:bg-white/[0.06] rounded-xl text-[#B8BCC8] hover:text-white transition-all shadow-md" title="Export PDF report summary">
+                      <FileDown className="w-4 h-4" />
+                    </button>
+                    <button onClick={() => handleDownloadReport('csv')} className="p-2.5 bg-white/[0.03] border border-white/[0.08] hover:border-white/[0.16] hover:bg-white/[0.06] rounded-xl text-[#B8BCC8] hover:text-white transition-all shadow-md" title="Export CSV report summary">
+                      <FileDown className="w-4 h-4" />
+                    </button>
+                  </div>
                 </div>
-              </div>
 
-              {/* Recommended Selling Price Card */}
-              <div className="text-center space-y-3 bg-white/5 border border-white/5 p-6 rounded-2xl relative overflow-hidden shadow-inner">
-                <p className="text-[10px] text-gray-500 uppercase tracking-widest font-black">
-                  Recommended Selling Price
-                </p>
-                <h2 className="text-5xl font-black tracking-wider text-white text-glow">
-                  ₹{result.recommended_price.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                </h2>
-                
-                <div className="grid grid-cols-2 gap-4 max-w-sm mx-auto pt-4 border-t border-white/5 mt-4">
-                  <div className="text-center">
-                    <span className="text-[9px] text-gray-500 uppercase block font-bold">Dataset Average</span>
-                    <strong className="text-sm text-gray-300 font-mono">₹{result.dataset_average?.toFixed(2)}</strong>
-                  </div>
-                  <div className="text-center border-l border-white/5">
-                    <span className="text-[9px] text-gray-500 uppercase block font-bold">Difference</span>
-                    <strong className={`text-sm font-mono font-bold ${result.difference_value >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
-                      {result.difference_value >= 0 ? '+' : ''}₹{result.difference_value?.toFixed(2)}
-                    </strong>
-                  </div>
-                </div>
-              </div>
-
-              {/* Prediction Metadata KPI Row */}
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                <div className="bg-white/5 p-3 rounded-xl border border-white/5 flex flex-col items-center text-center justify-center">
-                  <span className="text-[8px] text-gray-500 uppercase font-black tracking-wider mb-1">Selected Model</span>
-                  <span className="text-[10px] text-purple-300 font-bold truncate max-w-full flex items-center gap-1">
-                    <Cpu className="w-3 h-3 text-purple-400 shrink-0" />
-                    {result.champion_model.replace(" Regressor", "")}
-                  </span>
-                </div>
-                
-                <div className="bg-white/5 p-3 rounded-xl border border-white/5 flex flex-col items-center text-center justify-center">
-                  <span className="text-[8px] text-gray-500 uppercase font-black tracking-wider mb-1">Confidence</span>
-                  <span className="text-[10px] text-emerald-300 font-bold flex items-center gap-1">
-                    <ShieldCheck className="w-3 h-3 text-emerald-400 shrink-0" />
-                    {result.confidence}%
-                  </span>
-                </div>
-                
-                <div className="bg-white/5 p-3 rounded-xl border border-white/5 flex flex-col items-center text-center justify-center">
-                  <span className="text-[8px] text-gray-500 uppercase font-black tracking-wider mb-1">Latency</span>
-                  <span className="text-[10px] text-cyan-300 font-bold font-mono flex items-center gap-1">
-                    <Clock className="w-3 h-3 text-cyan-400 shrink-0" />
-                    {result.inference_time_ms.toFixed(1)} ms
-                  </span>
-                </div>
-                
-                <div className="bg-white/5 p-3 rounded-xl border border-white/5 flex flex-col items-center text-center justify-center">
-                  <span className="text-[8px] text-gray-500 uppercase font-black tracking-wider mb-1">Inference Quality</span>
-                  <span className="text-[10px] text-blue-300 font-bold flex items-center gap-1">
-                    <BadgePercent className="w-3 h-3 text-blue-400 shrink-0" />
-                    {result.quality_status}
-                  </span>
-                </div>
-              </div>
-
-              {/* Historical Comparison Matrix Cards */}
-              <div className="space-y-3">
-                <h4 className="text-[9px] font-bold text-gray-500 uppercase tracking-widest flex items-center gap-1.5">
-                  <ArrowRightLeft className="w-3.5 h-3.5 text-purple-400" />
-                  Historical Comparison Matrix
-                </h4>
-                
-                <div className="grid grid-cols-2 sm:grid-cols-6 gap-3 text-center">
-                  <div className="bg-white/5 p-3 rounded-xl border border-white/5 hover:bg-white/10 transition-colors">
-                    <span className="text-gray-500 block text-[8px] uppercase font-bold mb-1">Hist. Mean</span>
-                    <strong className="text-white font-mono text-xs">₹{selectedProduct ? selectedProduct.historical_average_price.toFixed(0) : result.dataset_average.toFixed(0)}</strong>
-                  </div>
-                  <div className="bg-white/5 p-3 rounded-xl border border-white/5 hover:bg-white/10 transition-colors">
-                    <span className="text-gray-500 block text-[8px] uppercase font-bold mb-1">Hist. Min</span>
-                    <strong className="text-white font-mono text-xs">₹{selectedProduct ? selectedProduct.historical_min_price.toFixed(0) : (result.dataset_average*0.5).toFixed(0)}</strong>
-                  </div>
-                  <div className="bg-white/5 p-3 rounded-xl border border-white/5 hover:bg-white/10 transition-colors">
-                    <span className="text-gray-500 block text-[8px] uppercase font-bold mb-1">Hist. Max</span>
-                    <strong className="text-white font-mono text-xs">₹{selectedProduct ? selectedProduct.historical_max_price.toFixed(0) : (result.dataset_average*2).toFixed(0)}</strong>
-                  </div>
-                  <div className="bg-white/5 p-3 rounded-xl border border-white/5 hover:bg-white/10 transition-colors">
-                    <span className="text-gray-500 block text-[8px] uppercase font-bold mb-1">Median</span>
-                    <strong className="text-white font-mono text-xs">₹{selectedProduct ? selectedProduct.median_price.toFixed(0) : result.dataset_average.toFixed(0)}</strong>
-                  </div>
-                  <div className="bg-purple-950/40 p-3 rounded-xl border border-purple-500/20 shadow-inner">
-                    <span className="text-purple-400 block text-[8px] uppercase font-black mb-1">Predicted</span>
-                    <strong className="text-purple-300 font-mono text-xs font-black">₹{result.recommended_price.toFixed(0)}</strong>
-                  </div>
-                  <div className="bg-white/5 p-3 rounded-xl border border-white/5 hover:bg-white/10 transition-colors">
-                    <span className="text-gray-500 block text-[8px] uppercase font-bold mb-1">Difference</span>
-                    <strong className={`font-mono text-xs font-bold ${result.difference_value >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
-                      {result.difference_value >= 0 ? '+' : ''}₹{result.difference_value.toFixed(0)}
-                    </strong>
-                  </div>
-                </div>
-              </div>
-
-              {/* Models Comparison Matrix (Table visible if checkbox toggled) */}
-              {comparePrediction && result.comparison_table && (
-                <div className="space-y-3 border border-white/5 rounded-xl bg-black/40 p-4 animate-fadeIn">
-                  <h4 className="text-[10px] font-black text-white uppercase tracking-wider flex items-center gap-1.5">
-                    <Trophy className="w-3.5 h-3.5 text-yellow-400" />
-                    Multi-Model Comparison Predictions
-                  </h4>
+                {/* Sub KPI breakdown grid */}
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 text-xs font-bold">
                   
-                  <div className="max-h-[160px] overflow-y-auto pr-1">
-                    <table className="w-full text-left text-xs text-gray-300">
-                      <thead className="text-[9px] text-gray-400 uppercase bg-white/5 tracking-wider sticky top-0">
-                        <tr>
-                          <th className="py-2 px-3">Regression Model</th>
-                          <th className="py-2 px-3 text-right">Predicted Price</th>
-                          <th className="py-2 px-3 text-center">R² Score</th>
-                          <th className="py-2 px-3 text-center">RMSE</th>
-                          <th className="py-2 px-3 text-right">Latency</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-white/5">
-                        {result.comparison_table.map((row, idx) => {
-                          const isChamp = row.model_name === result.champion_model;
-                          return (
-                            <tr key={idx} className={isChamp ? "bg-purple-500/10 text-white font-semibold border-y border-purple-500/20" : "hover:bg-white/5"}>
-                              <td className="py-2 px-3 flex items-center gap-1.5">
-                                {isChamp && <Trophy className="w-3.5 h-3.5 text-yellow-400 shrink-0" />}
-                                {row.model_name.replace(" Regressor", "")}
-                                {isChamp && <span className="text-[8px] bg-yellow-400/20 text-yellow-400 px-1 py-0.2 rounded font-black uppercase tracking-widest shrink-0">Champ</span>}
-                              </td>
-                              <td className="py-2 px-3 text-right font-mono font-bold">₹{row.predicted_price.toFixed(2)}</td>
-                              <td className="py-2 px-3 text-center font-mono">{row.r2_score.toFixed(4)}</td>
-                              <td className="py-2 px-3 text-center font-mono">{row.rmse.toFixed(2)}</td>
-                              <td className="py-2 px-3 text-right font-mono text-cyan-400">{row.prediction_time_ms} ms</td>
-                            </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
+                  {/* Circular Confidence Meter */}
+                  <div className="p-3 bg-white/[0.02] border border-white/[0.06] rounded-xl flex flex-col items-center justify-center text-center space-y-2">
+                    <span className="text-[9px] font-bold text-[#B8BCC8]/50 uppercase tracking-widest block font-outfit">Confidence</span>
+                    <div className="relative w-12 h-12 flex items-center justify-center">
+                      <svg className="absolute w-full h-full transform -rotate-90">
+                        <circle cx="24" cy="24" r="20" stroke="rgba(255,255,255,0.06)" strokeWidth="2.5" fill="transparent" />
+                        <circle cx="24" cy="24" r="20" stroke="#2ED47A" strokeWidth="2.5" fill="transparent" strokeDasharray="125.6" strokeDashoffset={125.6 - (prediction.confidence / 100) * 125.6} />
+                      </svg>
+                      <span className="font-mono text-white text-[10px]">{Math.round(prediction.confidence)}%</span>
+                    </div>
                   </div>
-                </div>
-              )}
 
-              {/* Explanations section */}
-              {result.explanations && result.explanations.length > 0 && (
-                <div className="p-4 bg-white/5 border border-white/5 rounded-xl text-left text-xs text-gray-400 space-y-2.5">
-                  <span className="font-bold text-white uppercase tracking-wider text-[9px] flex items-center gap-1.5">
-                    <ListCollapse className="w-3.5 h-3.5 text-purple-400" />
-                    Prediction Explanation (Feature Weights)
-                  </span>
-                  <ul className="list-disc pl-4 space-y-2 text-gray-300 leading-relaxed text-[11px]">
-                    {result.explanations.map((exp, idx) => (
-                      <li key={idx}>{exp}</li>
-                    ))}
-                  </ul>
+                  <div className="p-3 bg-white/[0.02] border border-white/[0.06] rounded-xl flex flex-col justify-between">
+                    <span className="text-[9px] font-bold text-[#B8BCC8]/50 uppercase tracking-widest block font-outfit">Profit Margin</span>
+                    <span className="text-[#2ED47A] text-sm font-extrabold block mt-2">
+                      {((prediction.recommended_price - freight - (prediction.recommended_price * 0.15)) / prediction.recommended_price * 100).toFixed(1)}%
+                    </span>
+                  </div>
+
+                  <div className="p-3 bg-white/[0.02] border border-white/[0.06] rounded-xl flex flex-col justify-between">
+                    <span className="text-[9px] font-bold text-[#B8BCC8]/50 uppercase tracking-widest block font-outfit">Expected Profit</span>
+                    <span className="text-white text-sm font-extrabold block mt-2 font-mono">
+                      ₹{(prediction.recommended_price - freight - (prediction.recommended_price * 0.15)).toFixed(2)}
+                    </span>
+                  </div>
+
+                  <div className="p-3 bg-white/[0.02] border border-white/[0.06] rounded-xl flex flex-col justify-between">
+                    <span className="text-[9px] font-bold text-[#B8BCC8]/50 uppercase tracking-widest block font-outfit">Category Avg</span>
+                    <span className="text-[#B8BCC8]/80 text-sm font-extrabold block mt-2 font-mono">
+                      ₹{prediction.dataset_average?.toFixed(2) || '0.00'}
+                    </span>
+                  </div>
+
                 </div>
-              )}
+
+              </div>
+
+              {/* Tabbed interpretability & strategy interface */}
+              <div className="glass-card p-6 space-y-4 rounded-[24px]">
+                <div className="flex border-b border-white/[0.06] pb-2 text-[10px] uppercase font-bold tracking-wider gap-3">
+                  <button
+                    type="button"
+                    onClick={() => setActiveResultTab('explanation')}
+                    className={`pb-2 border-b-2 transition-all ${activeResultTab === 'explanation' ? 'border-[#da4e24] text-white' : 'border-transparent text-[#B8BCC8] hover:text-white'}`}
+                  >
+                    AI Explanation
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveResultTab('explainable_ai')}
+                    className={`pb-2 border-b-2 transition-all ${activeResultTab === 'explainable_ai' ? 'border-[#da4e24] text-white' : 'border-transparent text-[#B8BCC8] hover:text-white'}`}
+                  >
+                    Weight Splits
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveResultTab('strategic_insights')}
+                    className={`pb-2 border-b-2 transition-all ${activeResultTab === 'strategic_insights' ? 'border-[#da4e24] text-white' : 'border-transparent text-[#B8BCC8] hover:text-white'}`}
+                  >
+                    Strategic Insights
+                  </button>
+                </div>
+
+                <div className="pt-2 text-xs font-medium">
+                  {activeResultTab === 'explanation' && (
+                    <div className="space-y-2">
+                      <span className="text-[9px] font-bold text-[#da4e24] uppercase tracking-wider block font-outfit">Dynamic Pricing Rationale</span>
+                      {aiPending ? (
+                        <div className="py-6 flex flex-col items-center justify-center text-center space-y-2 text-[#B8BCC8]/50">
+                          <div className="w-4 h-4 border-2 border-[#da4e24] border-t-transparent rounded-full animate-spin" />
+                          <span>Consulting pricing engine...</span>
+                        </div>
+                      ) : aiError ? (
+                        <div className="p-3 bg-[#FF5D73]/10 border border-[#FF5D73]/20 text-[#FF5D73] rounded-xl flex items-center justify-between">
+                          <span>{aiError}</span>
+                          <button 
+                            type="button" 
+                            onClick={() => fetchAiExplanation(prediction)}
+                            className="px-2.5 py-1 bg-white/5 hover:bg-white/10 rounded font-bold uppercase text-[9px] tracking-wider transition-colors"
+                          >
+                            Retry
+                          </button>
+                        </div>
+                      ) : (
+                        <p className="text-[#B8BCC8]/85 leading-relaxed whitespace-pre-line font-outfit">
+                          {aiExplanation || "Generating pricing simulation log..."}
+                        </p>
+                      )}
+                    </div>
+                  )}
+
+                  {activeResultTab === 'explainable_ai' && (
+                    <div className="space-y-3.5">
+                      <span className="text-[9px] font-bold text-[#da4e24] uppercase tracking-wider block font-outfit">Inference Feature Contributions</span>
+                      {explainFactors().map((factor, idx) => (
+                        <div key={idx} className="space-y-1.5">
+                          <div className="flex justify-between font-bold">
+                            <span className="text-[#B8BCC8]/85">{factor.name}</span>
+                            <span className={factor.positive ? 'text-[#2ED47A]' : 'text-[#da4e24]'}>
+                              {factor.positive ? '+' : '-'}{factor.value}%
+                            </span>
+                          </div>
+                          <div className="h-1 bg-white/[0.04] rounded-full overflow-hidden">
+                            <div 
+                              className={`h-full rounded-full ${factor.positive ? 'bg-gradient-to-r from-[#2ED47A] to-[#1FB260]' : 'bg-gradient-to-r from-[#da4e24] to-[#0098f3]'}`} 
+                              style={{ width: `${factor.value * 3.3}%` }}
+                            />
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {activeResultTab === 'strategic_insights' && (
+                    <div className="space-y-3">
+                      <span className="text-[9px] font-bold text-[#0098f3] uppercase tracking-wider block font-outfit">Strategic Retail Recommendations</span>
+                      <ul className="space-y-2.5 text-[#B8BCC8]/85">
+                        {strategicInsights().map((ins, idx) => (
+                          <li key={idx} className="flex gap-2 items-start leading-relaxed font-semibold">
+                            <span className="text-[#da4e24] select-none font-bold">•</span>
+                            <span>{ins}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                </div>
+              </div>
+
             </div>
           )}
+
+          {/* Competitive Price Analysis Card */}
+          {prediction && !pending && (compPending || compAnalysis || compError) && (
+            <div className="mt-6">
+              {compPending && (
+                <div className="glass-card p-6 space-y-4 rounded-[24px] animate-pulse">
+                  <div className="flex items-center gap-2 border-b border-white/[0.06] pb-3 mb-2">
+                    <TrendingUp className="w-4 h-4 text-[#da4e24] animate-bounce" />
+                    <div>
+                      <h3 className="text-xs font-bold text-white uppercase tracking-widest font-outfit">Market Position & Competitive Intelligence</h3>
+                      <p className="text-[10px] text-[#B8BCC8]/60 mt-0.5 font-medium">Evaluating market position...</p>
+                    </div>
+                  </div>
+                  <div className="py-8 flex flex-col items-center justify-center text-center space-y-3">
+                    <div className="w-6 h-6 border-2 border-[#da4e24] border-t-transparent rounded-full animate-spin" />
+                    <p className="text-[#B8BCC8] text-xs font-bold tracking-wide">Evaluating market position...</p>
+                  </div>
+                </div>
+              )}
+
+              {compError && !compPending && (
+                <div className="glass-card p-6 rounded-[24px] bg-[#FF5D73]/5 border border-[#FF5D73]/20 flex flex-col items-center justify-center text-center space-y-3 py-8">
+                  <AlertTriangle className="w-6 h-6 text-[#FF5D73]" />
+                  <h3 className="text-xs font-bold text-white uppercase tracking-widest font-outfit">Market Benchmark Unavailable</h3>
+                  <p className="text-[#FF5D73]/90 text-[11px] font-bold max-w-md">
+                    Price prediction remains available. Competitive analysis will be shown when sufficient benchmark data is available.
+                  </p>
+                </div>
+              )}
+
+              {compAnalysis && !compPending && !compError && (() => {
+                const minVal = compAnalysis.minimum_price;
+                const maxVal = compAnalysis.maximum_price;
+                const avgVal = compAnalysis.market_average;
+                const medVal = compAnalysis.category_median;
+                const spreadVal = maxVal - minVal;
+                const recPrice = compAnalysis.recommended_price;
+                const gapVal = compAnalysis.price_gap;
+                const gapPct = compAnalysis.price_gap_percentage;
+                const score = compAnalysis.market_position_score;
+                const position = compAnalysis.competitive_position;
+                const decision = compAnalysis.pricing_decision;
+
+                const getPercent = (val) => {
+                  if (spreadVal <= 0) return 50;
+                  const pct = ((val - minVal) / spreadVal) * 100;
+                  return Math.min(100, Math.max(0, pct));
+                };
+
+                const aiBinIndex = compAnalysis.bins.findIndex(
+                  b => recPrice >= b.min_val && recPrice <= b.max_val
+                );
+
+                const isCheaper = gapVal < 0;
+                const gapSign = gapVal > 0 ? '+' : '';
+                const gapColor = isCheaper ? 'text-[#2ED47A]' : 'text-[#FF5D73]';
+
+                let scoreColor = 'text-[#2ED47A] border-[#2ED47A]/20 bg-[#2ED47A]/5';
+                if (score < 50) scoreColor = 'text-[#FF5D73] border-[#FF5D73]/20 bg-[#FF5D73]/5';
+                else if (score < 80) scoreColor = 'text-[#da4e24] border-[#da4e24]/20 bg-[#da4e24]/5';
+
+                let positionBadgeColor = 'text-[#0098f3] bg-[#0098f3]/10 border-[#0098f3]/20';
+                if (position === 'VALUE LEADER' || position === 'HIGHLY COMPETITIVE') positionBadgeColor = 'text-[#2ED47A] bg-[#2ED47A]/10 border-[#2ED47A]/20';
+                if (position === 'PREMIUM POSITION') positionBadgeColor = 'text-[#da4e24] bg-[#da4e24]/10 border-[#da4e24]/20';
+                if (position === 'OVERPRICED RISK') positionBadgeColor = 'text-[#FF5D73] bg-[#FF5D73]/10 border-[#FF5D73]/20';
+
+                return (
+                  <div className="glass-card p-6 space-y-8 rounded-[24px] animate-fadeIn">
+                    
+                    {/* Header Banner */}
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-white/[0.06] pb-4">
+                      <div>
+                        <h3 className="text-xs font-bold text-white uppercase tracking-widest flex items-center gap-2 font-outfit">
+                          <TrendingUp className="w-4 h-4 text-[#da4e24]" /> MARKET POSITION & COMPETITIVE INTELLIGENCE
+                        </h3>
+                        <p className="text-[10px] text-[#B8BCC8]/60 mt-0.5 font-medium">
+                          Evaluate the recommended price against category-level market benchmarks and competitive pricing signals.
+                        </p>
+                      </div>
+                      <div>
+                        <span className="px-2.5 py-1 bg-white/[0.03] border border-white/[0.08] rounded-full text-[9px] text-[#B8BCC8]/75 font-mono font-bold tracking-wider">
+                          Benchmark Source: Category-level historical pricing data
+                        </span>
+                      </div>
+                    </div>
+
+                    {/* 4 Top KPI Cards */}
+                    <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 font-semibold">
+                      
+                      {/* Score Card */}
+                      <div className={`p-4 border rounded-2xl flex flex-col justify-between ${scoreColor}`}>
+                        <span className="text-[8px] uppercase tracking-widest font-extrabold font-outfit text-inherit opacity-60">Market Position Score</span>
+                        <div className="mt-3 flex items-baseline justify-between">
+                          <span className="text-xl font-extrabold font-mono">{score} <span className="text-[10px] font-bold opacity-50">/100</span></span>
+                          <span className="text-[9px] font-extrabold uppercase tracking-wide px-1.5 py-0.5 rounded bg-white/10">{position}</span>
+                        </div>
+                      </div>
+
+                      {/* Gap Card */}
+                      <div className="p-4 bg-white/[0.02] border border-white/[0.06] rounded-2xl flex flex-col justify-between">
+                        <span className="text-[8px] text-[#B8BCC8]/50 uppercase tracking-widest font-extrabold font-outfit">Market Gap</span>
+                        <div className="mt-3 flex items-baseline justify-between">
+                          <span className={`text-xl font-extrabold font-mono ${gapColor}`}>
+                            {gapSign}₹{gapVal.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                          </span>
+                          <span className={`text-[10px] font-extrabold font-mono ${gapColor}`}>
+                            ({gapSign}{gapPct.toFixed(1)}%)
+                          </span>
+                        </div>
+                      </div>
+
+                      {/* Market Average Card */}
+                      <div className="p-4 bg-white/[0.02] border border-white/[0.06] rounded-2xl flex flex-col justify-between">
+                        <span className="text-[8px] text-[#B8BCC8]/50 uppercase tracking-widest font-extrabold font-outfit">Market Average</span>
+                        <div className="mt-3">
+                          <span className="text-xl font-extrabold font-mono text-white">
+                            ₹{avgVal.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                          </span>
+                        </div>
+                      </div>
+
+                      {/* Range Card */}
+                      <div className="p-4 bg-white/[0.02] border border-white/[0.06] rounded-2xl flex flex-col justify-between">
+                        <span className="text-[8px] text-[#B8BCC8]/50 uppercase tracking-widest font-extrabold font-outfit">Competitive Range</span>
+                        <div className="mt-3">
+                          <span className="text-sm font-extrabold font-mono text-white">
+                            ₹{minVal.toLocaleString(undefined, { minimumFractionDigits: 2 })} — ₹{maxVal.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                          </span>
+                        </div>
+                      </div>
+
+                    </div>
+
+                    {/* Price Landscape Visualization */}
+                    <div className="p-5 bg-white/[0.01] border border-white/[0.04] rounded-2xl space-y-4">
+                      <span className="text-[9px] font-extrabold text-[#da4e24] uppercase tracking-wider block font-outfit">Price Landscape</span>
+                      
+                      <div className="relative h-1 bg-white/[0.08] rounded-full my-12 mx-4">
+                        {/* Highlighted track */}
+                        <div className="absolute top-0 bottom-0 left-0 right-0 bg-gradient-to-r from-[#2ED47A]/20 via-[#0098f3]/25 to-[#FF5D73]/20 rounded-full" />
+                        
+                        {/* LOWEST Marker */}
+                        <div className="absolute flex flex-col items-center -translate-x-1/2" style={{ left: '0%' }}>
+                          <div className="w-2.5 h-2.5 rounded-full bg-[#2ED47A] border border-[#09090b] relative -top-0.5" />
+                          <span className="text-[8px] text-[#B8BCC8]/50 uppercase tracking-wider mt-2.5 font-bold font-outfit">Lowest</span>
+                          <span className="text-[10px] text-[#B8BCC8] font-mono font-bold">₹{minVal.toFixed(2)}</span>
+                        </div>
+
+                        {/* HIGHEST Marker */}
+                        <div className="absolute flex flex-col items-center -translate-x-1/2" style={{ left: '100%' }}>
+                          <div className="w-2.5 h-2.5 rounded-full bg-[#FF5D73] border border-[#09090b] relative -top-0.5" />
+                          <span className="text-[8px] text-[#B8BCC8]/50 uppercase tracking-wider mt-2.5 font-bold font-outfit">Highest</span>
+                          <span className="text-[10px] text-[#B8BCC8] font-mono font-bold">₹{maxVal.toFixed(2)}</span>
+                        </div>
+
+                        {/* CURRENT Marker */}
+                        {compAnalysis.our_current_price && (
+                          <div className="absolute flex flex-col items-center -translate-x-1/2" style={{ left: `${getPercent(compAnalysis.our_current_price)}%` }}>
+                            <div className="w-2.5 h-2.5 rounded-full bg-[#B8BCC8] border border-[#09090b] relative -top-0.5" />
+                            <span className="text-[8px] text-[#B8BCC8]/50 uppercase tracking-wider mt-2.5 font-bold font-outfit">Current</span>
+                            <span className="text-[10px] text-[#B8BCC8] font-mono font-bold">₹{compAnalysis.our_current_price.toFixed(2)}</span>
+                          </div>
+                        )}
+
+                        {/* MARKET AVG Marker */}
+                        <div className="absolute flex flex-col items-center -translate-x-1/2" style={{ left: `${getPercent(compAnalysis.market_average)}%` }}>
+                          <div className="w-2.5 h-2.5 rounded-full bg-[#0098f3] border border-[#09090b] relative -top-0.5" />
+                          <span className="text-[8px] text-[#B8BCC8]/50 uppercase tracking-wider mt-2.5 font-bold font-outfit">Market Avg</span>
+                          <span className="text-[10px] text-[#B8BCC8] font-mono font-bold">₹{compAnalysis.market_average.toFixed(2)}</span>
+                        </div>
+
+                        {/* AI RECOMMENDED Marker (Top glowing pulse marker) */}
+                        <div className="absolute flex flex-col items-center -translate-x-1/2 -top-[52px] z-10" style={{ left: `${getPercent(recPrice)}%` }}>
+                          <span className="text-[10px] text-[#da4e24] font-mono font-extrabold bg-[#da4e24]/10 px-2 py-0.5 rounded-full border border-[#da4e24]/30 shadow-lg shadow-[#da4e24]/10 mb-1.5 whitespace-nowrap">
+                            ₹{recPrice.toFixed(2)}
+                          </span>
+                          <div className="w-3.5 h-3.5 rounded-full bg-[#da4e24] border-2 border-white flex items-center justify-center shadow-lg shadow-[#da4e24]/30 animate-pulse relative -bottom-0.5">
+                            <div className="w-1.5 h-1.5 rounded-full bg-white" />
+                          </div>
+                          <span className="text-[8px] text-[#da4e24] uppercase tracking-widest mt-1.5 font-extrabold font-outfit whitespace-nowrap">AI Price</span>
+                        </div>
+                      </div>
+
+                    </div>
+
+                    {/* Split Panel: Signals vs Decision */}
+                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 font-semibold">
+                      
+                      {/* Left: Market Signals & Price Distribution */}
+                      <div className="space-y-6">
+                        
+                        <div className="p-5 bg-white/[0.01] border border-white/[0.04] rounded-2xl space-y-4">
+                          <span className="text-[9px] font-extrabold text-[#0098f3] uppercase tracking-wider block font-outfit">Market Signals</span>
+                          
+                          <div className="grid grid-cols-2 gap-4 text-xs">
+                            <div className="space-y-0.5 border-b border-white/[0.04] pb-2">
+                              <span className="text-[#B8BCC8]/50 font-bold block text-[10px]">Market Average</span>
+                              <span className="text-white font-mono font-bold">₹{avgVal.toFixed(2)}</span>
+                            </div>
+                            <div className="space-y-0.5 border-b border-white/[0.04] pb-2">
+                              <span className="text-[#B8BCC8]/50 font-bold block text-[10px]">Category Median</span>
+                              <span className="text-white font-mono font-bold">₹{medVal.toFixed(2)}</span>
+                            </div>
+                            <div className="space-y-0.5 border-b border-white/[0.04] pb-2">
+                              <span className="text-[#B8BCC8]/50 font-bold block text-[10px]">Lowest Benchmark</span>
+                              <span className="text-white font-mono font-bold">₹{minVal.toFixed(2)}</span>
+                            </div>
+                            <div className="space-y-0.5 border-b border-white/[0.04] pb-2">
+                              <span className="text-[#B8BCC8]/50 font-bold block text-[10px]">Highest Benchmark</span>
+                              <span className="text-white font-mono font-bold">₹{maxVal.toFixed(2)}</span>
+                            </div>
+                            <div className="space-y-0.5">
+                              <span className="text-[#B8BCC8]/50 font-bold block text-[10px]">Price Spread</span>
+                              <span className="text-white font-mono font-bold">₹{spreadVal.toFixed(2)}</span>
+                            </div>
+                            <div className="space-y-0.5">
+                              <span className="text-[#B8BCC8]/50 font-bold block text-[10px]">Number of Benchmarks</span>
+                              <span className="text-white font-mono font-bold">{compAnalysis.benchmark_count}</span>
+                            </div>
+                          </div>
+                        </div>
+
+                        {/* Price Frequency Distribution Chart */}
+                        <div className="p-5 bg-white/[0.01] border border-white/[0.04] rounded-2xl space-y-3">
+                          <span className="text-[9px] font-extrabold text-[#B8BCC8]/50 uppercase tracking-wider block font-outfit">Price Distribution</span>
+                          
+                          <div className="flex items-center justify-between text-[9px] text-[#B8BCC8]/60 font-bold mb-1">
+                            <span>Competitor price frequency count in category range bins</span>
+                            <span className="flex items-center gap-1">
+                              <span className="w-2 h-2 rounded-sm bg-[#da4e24]" /> AI Bin
+                            </span>
+                          </div>
+
+                          <div className="h-44 w-full flex items-center justify-center">
+                            <ResponsiveContainer width="100%" height="100%">
+                              <BarChart data={compAnalysis.bins} margin={{ top: 15, right: 10, left: -25, bottom: 5 }}>
+                                <XAxis dataKey="bin_label" stroke="rgba(255,255,255,0.3)" style={{ fontSize: '9px' }} />
+                                <YAxis stroke="rgba(255,255,255,0.3)" style={{ fontSize: '9px' }} allowDecimals={false} />
+                                <Tooltip
+                                  contentStyle={{ 
+                                    backgroundColor: '#0d0d0d', 
+                                    borderColor: 'rgba(255,255,255,0.08)', 
+                                    borderRadius: '8px', 
+                                    color: '#fff', 
+                                    fontSize: '10px' 
+                                  }}
+                                  formatter={(value) => [value, 'Benchmarks']}
+                                />
+                                <Bar dataKey="count" radius={[4, 4, 0, 0]}>
+                                  {compAnalysis.bins.map((entry, idx) => (
+                                    <Cell 
+                                      key={`cell-${idx}`} 
+                                      fill={idx === aiBinIndex ? '#da4e24' : 'rgba(0, 152, 243, 0.4)'} 
+                                      stroke={idx === aiBinIndex ? '#da4e24' : 'transparent'}
+                                      strokeWidth={1}
+                                    />
+                                  ))}
+                                </Bar>
+                              </BarChart>
+                            </ResponsiveContainer>
+                          </div>
+                        </div>
+
+                      </div>
+
+                      {/* Right: Pricing Decision Panel */}
+                      <div className="space-y-6">
+                        
+                        <div className="p-5 bg-white/[0.01] border border-white/[0.04] rounded-2xl space-y-4">
+                          <span className="text-[9px] font-extrabold text-[#da4e24] uppercase tracking-wider block font-outfit">Pricing Decision</span>
+                          
+                          <div className="space-y-4">
+                            {/* Action badge & target price */}
+                            <div className="flex items-center justify-between">
+                              <div>
+                                <span className="text-[#B8BCC8]/50 text-[10px] font-bold block">Recommended Action</span>
+                                <span className={`px-2.5 py-1.5 rounded-lg border text-xs font-extrabold uppercase tracking-wider inline-block mt-1 ${positionBadgeColor}`}>
+                                  {decision === 'MAINTAIN' ? 'MAINTAIN PRICE' : decision}
+                                </span>
+                              </div>
+                              <div className="text-right">
+                                <span className="text-[#B8BCC8]/50 text-[10px] font-bold block">Target Price</span>
+                                <span className="text-xl font-extrabold font-mono text-[#da4e24] mt-1 block">
+                                  ₹{recPrice.toFixed(2)}
+                                </span>
+                              </div>
+                            </div>
+
+                            {/* Core business reason text */}
+                            <div className="p-3.5 bg-white/[0.02] border border-white/[0.04] rounded-xl text-xs text-white leading-relaxed">
+                              {(() => {
+                                if (decision === 'MAINTAIN') {
+                                  return 'The predicted price is closely aligned with the market average and remains within the competitive price range.';
+                                }
+                                if (decision === 'PREMIUM JUSTIFIED') {
+                                  return 'Product operates in a high-demand market sector, justifying a price point above the category average.';
+                                }
+                                if (decision === 'CONSIDER LOWER PRICE') {
+                                  return 'AI Price is above competitor benchmarks under low-to-medium demand. Suggest testing a narrower pricing corridor.';
+                                }
+                                if (decision === 'REVIEW PRICE') {
+                                  return 'Recommended price is substantially above the competitor threshold, posing a significant loss-of-sales risk.';
+                                }
+                                return 'No anomalies detected. Safe to apply solver target.';
+                              })()}
+                            </div>
+
+                            {/* Expandable "Why this position?" */}
+                            <div className="border-t border-white/[0.06] pt-3.5">
+                              <button
+                                type="button"
+                                onClick={() => setWhyExpanded(!whyExpanded)}
+                                className="flex items-center justify-between w-full text-left text-xs font-bold text-white hover:text-[#da4e24] transition-colors"
+                              >
+                                <span className="uppercase tracking-widest text-[9px] font-extrabold flex items-center gap-1.5">
+                                  <HelpCircle className="w-3.5 h-3.5 text-[#0098f3]" /> Why This Position?
+                                </span>
+                                {whyExpanded ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+                              </button>
+
+                              {whyExpanded && (
+                                <ul className="mt-3 space-y-2 text-[#B8BCC8]/85 text-[11px] leading-relaxed animate-fadeIn">
+                                  {compAnalysis.reasons.map((rsn, idx) => (
+                                    <li key={idx} className="flex gap-2 items-start font-semibold">
+                                      <CheckCircle className="w-3.5 h-3.5 text-[#2ED47A] shrink-0 mt-0.5" />
+                                      <span>{rsn}</span>
+                                    </li>
+                                  ))}
+                                </ul>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+
+                        {/* AI Gemini Insight */}
+                        {compAnalysis.ai_insight && (
+                          <div className="p-4 bg-gradient-to-r from-white/[0.01] to-[#0098f3]/5 border border-[#0098f3]/10 rounded-2xl flex items-start gap-3">
+                            <Sparkles className="w-4 h-4 text-[#0098f3] shrink-0 mt-0.5" />
+                            <div className="space-y-1">
+                              <span className="text-[9px] font-bold text-[#0098f3] uppercase tracking-wider block font-outfit">AI Strategic Insight</span>
+                              <p className="text-[#B8BCC8]/85 text-[11px] leading-relaxed italic font-medium">
+                                &ldquo;{compAnalysis.ai_insight.replace(/### AI Competitive Insight\n\n|### AI Competitive Insight/g, '').trim()}&rdquo;
+                              </p>
+                            </div>
+                          </div>
+                        )}
+
+                      </div>
+
+                    </div>
+
+                    {/* Collapsible Benchmark Details table */}
+                    <div className="border-t border-white/[0.06] pt-5">
+                      <button
+                        type="button"
+                        onClick={() => setShowBenchmarkDetails(!showBenchmarkDetails)}
+                        className="flex items-center justify-between w-full text-left text-xs font-bold text-[#B8BCC8] hover:text-white transition-colors"
+                      >
+                        <span className="uppercase tracking-widest text-[9px] font-extrabold font-outfit">
+                          {showBenchmarkDetails ? 'Hide Market Benchmark Details' : 'View Market Benchmark Details'}
+                        </span>
+                        {showBenchmarkDetails ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+                      </button>
+
+                      {showBenchmarkDetails && (
+                        <div className="mt-4 overflow-x-auto bg-white/[0.01] border border-white/[0.04] rounded-2xl animate-fadeIn">
+                          <table className="w-full text-left border-collapse text-[11px]">
+                            <thead>
+                              <tr className="border-b border-white/[0.06] text-[#B8BCC8]/50 uppercase tracking-wider font-bold">
+                                <th className="py-2.5 px-4">Benchmark Name</th>
+                                <th className="py-2.5 px-4 text-right">Price</th>
+                                <th className="py-2.5 px-4 text-right">Difference vs AI Price</th>
+                                <th className="py-2.5 px-4 text-center">Relative Position</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-white/[0.04] text-[#B8BCC8]/85 font-semibold">
+                              {compAnalysis.competitors.map((comp, idx) => {
+                                const diff = comp.competitor_price - recPrice;
+                                const isHigher = diff > 0;
+                                const isLower = diff < 0;
+                                const diffText = diff === 0 ? '₹0.00' : `${isHigher ? '+' : ''}₹${diff.toFixed(2)}`;
+                                const positionText = isHigher ? 'Higher' : isLower ? 'Lower' : 'Equal';
+                                const diffColor = isHigher ? 'text-[#da4e24]' : isLower ? 'text-[#2ED47A]' : 'text-[#B8BCC8]';
+                                return (
+                                  <tr key={idx} className="hover:bg-white/[0.02] transition-colors">
+                                    <td className="py-2.5 px-4 font-mono">{comp.competitor_name}</td>
+                                    <td className="py-2.5 px-4 font-mono text-right">₹{comp.competitor_price.toFixed(2)}</td>
+                                    <td className={`py-2.5 px-4 font-mono text-right ${diffColor}`}>{diffText}</td>
+                                    <td className="py-2.5 px-4 text-center">
+                                      <span className={`px-1.5 py-0.5 rounded text-[9px] font-bold ${isHigher ? 'bg-[#da4e24]/10 text-[#da4e24]' : isLower ? 'bg-[#2ED47A]/10 text-[#2ED47A]' : 'bg-white/10 text-white'}`}>
+                                        {positionText}
+                                      </span>
+                                    </td>
+                                  </tr>
+                                );
+                              })}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+                    </div>
+
+                  </div>
+                );
+              })()}
+            </div>
+          )}
+
+        </div>
+
+      </div>
+
+      {/* Footer Information */}
+      <div className="pt-6 border-t border-white/[0.06] flex flex-col sm:flex-row justify-between items-center gap-3 text-[9px] text-[#B8BCC8]/40 font-bold uppercase tracking-widest font-mono">
+        <span>PricePilot AI OS v2.0.0</span>
+        <div className="flex gap-4">
+          <span>System Online</span>
+          <span>Inference Driver: Psycopg2</span>
+          <span>Telemetry Status: Healthy</span>
         </div>
       </div>
+
     </div>
   );
 };

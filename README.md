@@ -4,6 +4,19 @@ This is a comprehensive **AI/ML Price Prediction System** built as an enterprise
 
 ---
 
+## 📖 Enterprise Guides & Documentation
+
+To assist evaluators, university jurors, and recruiters in auditing the system architecture, please refer to the detailed operational handbooks:
+
+*   **[Installation Guide](file:///c:/Users/mr027/OneDrive/Documents/INFOSYS/Infosys_Internship_7.0/docs/INSTALLATION.md)**: Local machine setup and Docker instruction steps.
+*   **[Cloud Deployment Guide](file:///c:/Users/mr027/OneDrive/Documents/INFOSYS/Infosys_Internship_7.0/docs/DEPLOYMENT.md)**: Deploying unified blueprints on Render or split hosting via Vercel.
+*   **[API Catalog Guide](file:///c:/Users/mr027/OneDrive/Documents/INFOSYS/Infosys_Internship_7.0/docs/API_GUIDE.md)**: Payload schemas for forecasts, predictions, and health endpoints.
+*   **[Environment Configuration Guide](file:///c:/Users/mr027/OneDrive/Documents/INFOSYS/Infosys_Internship_7.0/docs/ENV_VARIABLES.md)**: Production variable setup keys.
+*   **[Database Backups & Restore Guide](file:///c:/Users/mr027/OneDrive/Documents/INFOSYS/Infosys_Internship_7.0/docs/BACKUPS.md)**: Running binary dumps and registering backup schedules.
+*   **[Troubleshooting & Diagnostics Guide](file:///c:/Users/mr027/OneDrive/Documents/INFOSYS/Infosys_Internship_7.0/docs/TROUBLESHOOTING.md)**: Resolving common database and credential flags.
+
+---
+
 ## 🚀 System Architecture & Pipeline
 
 ```mermaid
@@ -129,6 +142,29 @@ Ensure you have Python 3.9+ and Node.js v16+ installed.
 ### 3. Metrics Comparison
 * **Endpoint**: `GET /metrics`
 * **Description**: Returns metrics comparisons for all models without retraining.
+
+### 4. Health and Monitoring Probes
+* **Liveness Probe**: `GET /health`
+  * **Description**: Liveness endpoint verifying that the FastAPI server is online.
+  * **Response**: `{"status": "healthy", "timestamp": "..."}`
+* **Readiness Probe**: `GET /ready`
+  * **Description**: Performs self-diagnostics checks on database connection pool pools and Google Gemini API initialization. Returns degraded details on sandbox sandboxes.
+  * **Response**: `{"status": "ready", "timestamp": "...", "checks": {"database": {"status": "ok"}, "ai_service": {"status": "ok"}}}`
+
+---
+
+## 🔒 Production Environment Variables
+
+Ensure that the following environment variables are properly configured in your deployment settings:
+
+| Variable | Description | Example / Fallback |
+| :--- | :--- | :--- |
+| `GOOGLE_API_KEY` | Google Gemini API credentials | `AIzaSy...` (Falls back to local mock responses if omitted) |
+| `DB_HOST` | Database host string | `localhost` |
+| `DB_PORT` | Database port number | `5432` |
+| `DB_USER` | PostgreSQL admin username | `postgres` |
+| `DB_PASSWORD` | PostgreSQL admin password | `""` |
+| `DB_NAME` | PricePilot PostgreSQL schema | `pricepilot_ai` |
 
 ---
 

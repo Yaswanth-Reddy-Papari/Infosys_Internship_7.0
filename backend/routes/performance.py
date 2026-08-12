@@ -12,8 +12,12 @@ def api_get_metrics():
         if not metrics_data.get("models"):
             raise HTTPException(status_code=400, detail="Models are not trained yet. Run model training first.")
         return metrics_data["models"]
+    except HTTPException as he:
+        raise he
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to load metrics: {str(e)}")
+        import logging
+        logging.getLogger("pricepilot").error(f"Failed to load metrics: {str(e)}")
+        raise HTTPException(status_code=500, detail="Failed to load performance metrics due to an internal server error.")
 
 @router.get("/importance")
 def api_get_feature_importance():
@@ -22,4 +26,6 @@ def api_get_feature_importance():
         importances = get_tree_feature_importances()
         return importances
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to extract feature importances: {str(e)}")
+        import logging
+        logging.getLogger("pricepilot").error(f"Failed to extract feature importances: {str(e)}")
+        raise HTTPException(status_code=500, detail="Failed to extract feature importances due to an internal server error.")

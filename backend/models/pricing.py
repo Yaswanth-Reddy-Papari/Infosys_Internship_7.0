@@ -15,6 +15,7 @@ class PredictInput(BaseModel):
     selected_model: str = Field(default="", description="Name of specifically selected model")
     product_id: Optional[str] = Field(default=None, description="Optional selected product ID")
     product_name: Optional[str] = Field(default=None, description="Optional selected product name")
+    user_email: Optional[str] = Field(default="guest@pricepilot.ai", description="Email of the logged in user")
 
 class ComparisonRow(BaseModel):
     model_name: str

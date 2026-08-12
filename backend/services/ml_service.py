@@ -483,23 +483,58 @@ def run_pricing_prediction(input_data: dict, mode: str, selected_model_name: str
     })
     
     explanations = []
-    avg_price_cat = state["cat_stats"].get(input_data["product_category_name"], state["global_stats"])["cat_price_mean"]
     
+    # 1. Price Adjustment Recommendation
+    avg_price_cat = state["cat_stats"].get(input_data["product_category_name"], state["global_stats"])["cat_price_mean"]
+    diff_val = recommended_price - avg_price_cat
+    if avg_price_cat > 0:
+        pct_diff = (diff_val / avg_price_cat) * 100
+        if pct_diff > 1.0:
+            explanations.append(f"Increase selling price by {round(pct_diff):.0f}% to capture extra margin, as predicted by model demand dynamics.")
+        elif pct_diff < -1.0:
+            explanations.append(f"Position at a {round(abs(pct_diff)):.0f}% discount relative to baseline pricing to accelerate volume and gain market share.")
+        else:
+            explanations.append("Optimal price point identified: maintain current selling price as it matches maximum revenue potential.")
+            
+    # 2. Freight Cost Rule
+    freight_val = input_data.get("freight_value", 0.0)
+    if freight_val > 25.0:
+        explanations.append(f"High freight cost detected (₹{freight_val:.2f}). Consider bundling products or localizing warehousing to decrease shipping friction.")
+    else:
+        explanations.append(f"Logistics friction is low: freight cost (₹{freight_val:.2f}) is optimal for this pricing bracket.")
+        
+    # 3. Category Comparison Rule
     if recommended_price > avg_price_cat:
-        explanations.append(f"Price is forecasted to be ₹{(recommended_price - avg_price_cat):.2f} higher than the category average (₹{avg_price_cat:.2f}).")
+        explanations.append(f"Recommended price (₹{recommended_price:.2f}) is higher than category average (₹{avg_price_cat:.2f}). Leverage premium branding or promotional highlights.")
     else:
-        explanations.append(f"Price is forecasted to be ₹{(avg_price_cat - recommended_price):.2f} lower than the category average (₹{avg_price_cat:.2f}).")
+        explanations.append(f"Category average price is higher (₹{avg_price_cat:.2f}). You have room to optimize margins or run aggressive pricing campaigns.")
         
-    if input_data["product_weight_g"] > 1000:
-        explanations.append(f"The high product weight ({input_data['product_weight_g']}g) added shipping/logistics cost which pushed estimated retail pricing upwards.")
+    # 4. Weight/Logistics Rule
+    weight_val = input_data.get("product_weight_g", 0.0)
+    if weight_val > 1500.0:
+        explanations.append(f"Product weight ({weight_val}g) increases logistics cost. Consider optimized lightweight packaging to reduce carrier rates.")
     else:
-        explanations.append(f"Lightweight classification ({input_data['product_weight_g']}g) minimized delivery overhead costs.")
+        explanations.append(f"Product weight is light ({weight_val}g), minimizing delivery overhead costs.")
         
-    if input_data["freight_value"] > 25.0:
-        explanations.append(f"Above-average freight value (₹{input_data['freight_value']:.2f}) increased the base target price.")
+    # 5. Photos Presentation Rule
+    photos_qty = input_data.get("product_photos_qty", 0)
+    if photos_qty < 3:
+        explanations.append(f"Add 2–3 additional product photos to improve trust and conversion rates (currently {photos_qty} photo(s)).")
+    else:
+        explanations.append(f"Strong media presentation: listing contains {photos_qty} product photos.")
         
-    if input_data["product_description_length"] > 500:
-        explanations.append("A long product description correlates with premium listings, enhancing the pricing forecast.")
+    # 6. Delivery Transit Rule
+    explanations.append("Reduce delivery days by partnering with express carriers or shipping within 24 hours.")
+    
+    # 7. Product Description Rule
+    desc_len = input_data.get("product_description_length", 0)
+    if desc_len < 300:
+        explanations.append(f"Improve product description (currently {desc_len} chars) to boost SEO indexing and buyer confidence.")
+    else:
+        explanations.append("Listing detail is excellent: product description length exceeds search index thresholds.")
+        
+    # 8. Visibility/Promotions Rule
+    explanations.append("Increase visibility using promotions and sponsored search listing ads during peak shopping hours.")
         
     return {
         "recommended_price": recommended_price,

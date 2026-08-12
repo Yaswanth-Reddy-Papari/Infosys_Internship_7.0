@@ -10,3 +10,6 @@ lightgbm
 reportlab
 aiofiles
 python-multipart
+sqlalchemy
+google-generativeai
+python-dotenv

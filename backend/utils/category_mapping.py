@@ -104,7 +104,7 @@ def generate_product_name(product_id: str, category: str) -> str:
     h = int(hashlib.md5(product_id.encode('utf-8')).hexdigest(), 16)
     
     brands = [
-        "Anker", "Sony", "Logitech", "Philips", "Bosch", "Samsung", "Nike", "Adidas", 
+        "Anker", "Sony", "Logitech", "Philips", "Bosch", "Panasonic", "Nike", "Adidas", 
         "Dell", "HP", "Razer", "Lenovo", "Xiaomi", "Puma", "Casio", "Seiko", "Yamaha",
         "Apple", "Linksys", "D-Link", "Netgear", "Logitech G", "SanDisk", "Kingston", "Sennheiser"
     ]
