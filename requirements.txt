@@ -11,5 +11,6 @@ reportlab
 aiofiles
 python-multipart
 sqlalchemy
+psycopg2-binary
 google-generativeai
 python-dotenv
