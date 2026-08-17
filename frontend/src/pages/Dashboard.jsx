@@ -540,18 +540,13 @@ const Dashboard = () => {
             onClick={async () => {
               showToast('info', 'Executing DB connection checks...');
               try {
-                const settingsRes = await fetch(getApiUrl('/api/settings/db'));
-                if (settingsRes.ok) {
-                  const config = await settingsRes.json();
-                  const res = await fetch(getApiUrl('/api/settings/db/test'), {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify(config)
-                  });
-                  const data = await res.json();
-                  if (data.status === 'success') {
-                    showToast('success', 'Database connection diagnostics verified successfully!');
-                  }
+                const res = await fetch(getApiUrl('/api/settings/db/diagnostics'));
+                const jsonRes = await res.json();
+                const data = jsonRes.data || jsonRes;
+                if (data.status === 'success') {
+                  showToast('success', data.message || `Database Diagnostics Verified (${data.latency_ms}ms latency)!`);
+                } else {
+                  showToast('error', data.message || 'Database connection test failed.');
                 }
               } catch (e) {
                 showToast('error', 'Diagnostics connection test failed.');

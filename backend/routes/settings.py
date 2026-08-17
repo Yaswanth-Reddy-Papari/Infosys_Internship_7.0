@@ -16,12 +16,12 @@ router = APIRouter(
 
 
 class DBConfigRequest(BaseModel):
-    engine: str
-    host: str
-    port: int
-    user: str
-    password: str
-    database: str
+    engine: Optional[str] = "postgresql"
+    host: Optional[str] = "localhost"
+    port: Optional[int] = 5432
+    user: Optional[str] = "postgres"
+    password: Optional[str] = ""
+    database: Optional[str] = "pricepilot_ai"
 
 
 @router.get("/db")
@@ -203,6 +203,47 @@ def test_db_settings(payload: Optional[DBConfigRequest] = None):
             "status": "error",
             "message": f"PostgreSQL connection failed: {str(e)}"
         }
+
+
+@router.get("/db/diagnostics")
+@router.post("/db/diagnostics")
+@router.get("/diagnostics")
+@router.post("/diagnostics")
+def run_db_diagnostics():
+    """Runs a complete lightweight database diagnostic check verifying connection health and query execution."""
+    import time
+    start_time = time.time()
+    try:
+        conn, active_engine = get_db_connection()
+        cursor = conn.cursor()
+        cursor.execute("SELECT 1;")
+        res = cursor.fetchone()
+        cursor.close()
+        conn.close()
+        
+        latency_ms = round((time.time() - start_time) * 1000, 2)
+        
+        return {
+            "status": "success",
+            "db_status": "Healthy",
+            "connection": "OK",
+            "query": "OK",
+            "latency_ms": latency_ms,
+            "active_engine": active_engine,
+            "message": f"Database Diagnostics Verified: Connection OK, Query OK ({latency_ms} ms latency, Engine: {active_engine})"
+        }
+    except Exception as e:
+        latency_ms = round((time.time() - start_time) * 1000, 2)
+        return {
+            "status": "error",
+            "db_status": "Failed",
+            "connection": "Failed",
+            "query": "Failed",
+            "latency_ms": latency_ms,
+            "reason": str(e),
+            "message": f"Database Diagnostics Failed: {str(e)}"
+        }
+
 
 
 @router.get("/logs")

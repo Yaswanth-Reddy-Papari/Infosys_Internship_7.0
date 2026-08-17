@@ -801,54 +801,91 @@ const Predictor = () => {
 
                     {/* Price Landscape Visualization */}
                     <div className="p-5 bg-white/[0.01] border border-white/[0.04] rounded-2xl space-y-4">
-                      <span className="text-[9px] font-extrabold text-[#da4e24] uppercase tracking-wider block font-outfit">Price Landscape</span>
-                      
-                      <div className="relative h-1 bg-white/[0.08] rounded-full my-12 mx-4">
-                        {/* Highlighted track */}
-                        <div className="absolute top-0 bottom-0 left-0 right-0 bg-gradient-to-r from-[#2ED47A]/20 via-[#0098f3]/25 to-[#FF5D73]/20 rounded-full" />
-                        
-                        {/* LOWEST Marker */}
-                        <div className="absolute flex flex-col items-center -translate-x-1/2" style={{ left: '0%' }}>
-                          <div className="w-2.5 h-2.5 rounded-full bg-[#2ED47A] border border-[#09090b] relative -top-0.5" />
-                          <span className="text-[8px] text-[#B8BCC8]/50 uppercase tracking-wider mt-2.5 font-bold font-outfit">Lowest</span>
-                          <span className="text-[10px] text-[#B8BCC8] font-mono font-bold">₹{minVal.toFixed(2)}</span>
-                        </div>
-
-                        {/* HIGHEST Marker */}
-                        <div className="absolute flex flex-col items-center -translate-x-1/2" style={{ left: '100%' }}>
-                          <div className="w-2.5 h-2.5 rounded-full bg-[#FF5D73] border border-[#09090b] relative -top-0.5" />
-                          <span className="text-[8px] text-[#B8BCC8]/50 uppercase tracking-wider mt-2.5 font-bold font-outfit">Highest</span>
-                          <span className="text-[10px] text-[#B8BCC8] font-mono font-bold">₹{maxVal.toFixed(2)}</span>
-                        </div>
-
-                        {/* CURRENT Marker */}
-                        {compAnalysis.our_current_price && (
-                          <div className="absolute flex flex-col items-center -translate-x-1/2" style={{ left: `${getPercent(compAnalysis.our_current_price)}%` }}>
-                            <div className="w-2.5 h-2.5 rounded-full bg-[#B8BCC8] border border-[#09090b] relative -top-0.5" />
-                            <span className="text-[8px] text-[#B8BCC8]/50 uppercase tracking-wider mt-2.5 font-bold font-outfit">Current</span>
-                            <span className="text-[10px] text-[#B8BCC8] font-mono font-bold">₹{compAnalysis.our_current_price.toFixed(2)}</span>
-                          </div>
-                        )}
-
-                        {/* MARKET AVG Marker */}
-                        <div className="absolute flex flex-col items-center -translate-x-1/2" style={{ left: `${getPercent(compAnalysis.market_average)}%` }}>
-                          <div className="w-2.5 h-2.5 rounded-full bg-[#0098f3] border border-[#09090b] relative -top-0.5" />
-                          <span className="text-[8px] text-[#B8BCC8]/50 uppercase tracking-wider mt-2.5 font-bold font-outfit">Market Avg</span>
-                          <span className="text-[10px] text-[#B8BCC8] font-mono font-bold">₹{compAnalysis.market_average.toFixed(2)}</span>
-                        </div>
-
-                        {/* AI RECOMMENDED Marker (Top glowing pulse marker) */}
-                        <div className="absolute flex flex-col items-center -translate-x-1/2 -top-[52px] z-10" style={{ left: `${getPercent(recPrice)}%` }}>
-                          <span className="text-[10px] text-[#da4e24] font-mono font-extrabold bg-[#da4e24]/10 px-2 py-0.5 rounded-full border border-[#da4e24]/30 shadow-lg shadow-[#da4e24]/10 mb-1.5 whitespace-nowrap">
-                            ₹{recPrice.toFixed(2)}
-                          </span>
-                          <div className="w-3.5 h-3.5 rounded-full bg-[#da4e24] border-2 border-white flex items-center justify-center shadow-lg shadow-[#da4e24]/30 animate-pulse relative -bottom-0.5">
-                            <div className="w-1.5 h-1.5 rounded-full bg-white" />
-                          </div>
-                          <span className="text-[8px] text-[#da4e24] uppercase tracking-widest mt-1.5 font-extrabold font-outfit whitespace-nowrap">AI Price</span>
-                        </div>
+                      <div className="flex justify-between items-center">
+                        <span className="text-[9px] font-extrabold text-[#da4e24] uppercase tracking-wider block font-outfit">Price Landscape</span>
+                        <span className="text-[9px] font-mono text-[#B8BCC8]/60">Range: ₹{minVal.toFixed(2)} — ₹{maxVal.toFixed(2)}</span>
                       </div>
+                      
+                      {(() => {
+                        // Prepare bottom markers and calculate non-overlapping vertical staggering
+                        const bottomItems = [
+                          { id: 'lowest', label: 'Lowest', value: minVal, color: '#2ED47A', dotBg: 'bg-[#2ED47A]', rawPct: 0 },
+                          { id: 'avg', label: 'Market Avg', value: avgVal, color: '#0098f3', dotBg: 'bg-[#0098f3]', rawPct: getPercent(avgVal) }
+                        ];
 
+                        if (compAnalysis.our_current_price !== undefined && compAnalysis.our_current_price !== null) {
+                          bottomItems.push({
+                            id: 'current',
+                            label: 'Current',
+                            value: compAnalysis.our_current_price,
+                            color: '#B8BCC8',
+                            dotBg: 'bg-[#B8BCC8]',
+                            rawPct: getPercent(compAnalysis.our_current_price)
+                          });
+                        }
+
+                        bottomItems.push({
+                          id: 'highest', label: 'Highest', value: maxVal, color: '#FF5D73', dotBg: 'bg-[#FF5D73]', rawPct: 100
+                        });
+
+                        // Sort bottom items by rawPct
+                        bottomItems.sort((a, b) => a.rawPct - b.rawPct);
+
+                        // Assign vertical staggering levels (0 or 1) when horizontal gap is small (< 14%)
+                        let levelAcc = 0;
+                        for (let i = 0; i < bottomItems.length; i++) {
+                          if (i > 0) {
+                            const diff = bottomItems[i].rawPct - bottomItems[i - 1].rawPct;
+                            if (diff < 14) {
+                              levelAcc = (bottomItems[i - 1].level === 0) ? 1 : 0;
+                            } else {
+                              levelAcc = 0;
+                            }
+                          }
+                          bottomItems[i].level = levelAcc;
+                        }
+
+                        return (
+                          <div className="relative h-1 bg-white/[0.08] rounded-full my-16 mx-4">
+                            {/* Highlighted track */}
+                            <div className="absolute top-0 bottom-0 left-0 right-0 bg-gradient-to-r from-[#2ED47A]/20 via-[#0098f3]/25 to-[#FF5D73]/20 rounded-full" />
+                            
+                            {/* Render Bottom Markers (Lowest, Market Avg, Current, Highest) with Staggering */}
+                            {bottomItems.map((item) => (
+                              <div 
+                                key={item.id} 
+                                className="absolute flex flex-col items-center -translate-x-1/2" 
+                                style={{ left: `${item.rawPct}%` }}
+                              >
+                                <div className={`w-2.5 h-2.5 rounded-full ${item.dotBg} border border-[#09090b] relative -top-0.5 z-0`} />
+                                {item.level === 0 ? (
+                                  <div className="flex flex-col items-center mt-2.5 whitespace-nowrap">
+                                    <span className="text-[8px] text-[#B8BCC8]/50 uppercase tracking-wider font-bold font-outfit">{item.label}</span>
+                                    <span className="text-[10px] text-[#B8BCC8] font-mono font-bold">₹{item.value.toFixed(2)}</span>
+                                  </div>
+                                ) : (
+                                  <div className="flex flex-col items-center mt-1.5 whitespace-nowrap">
+                                    <div className="w-[1px] h-3 bg-white/30 mb-0.5" />
+                                    <span className="text-[8px] uppercase tracking-wider font-bold font-outfit" style={{ color: item.color }}>{item.label}</span>
+                                    <span className="text-[10px] text-white font-mono font-bold">₹{item.value.toFixed(2)}</span>
+                                  </div>
+                                )}
+                              </div>
+                            ))}
+
+                            {/* AI RECOMMENDED Marker (Top glowing pulse marker) */}
+                            <div className="absolute flex flex-col items-center -translate-x-1/2 -top-[52px] z-10" style={{ left: `${getPercent(recPrice)}%` }}>
+                              <span className="text-[10px] text-[#da4e24] font-mono font-extrabold bg-[#da4e24]/10 px-2 py-0.5 rounded-full border border-[#da4e24]/30 shadow-lg shadow-[#da4e24]/10 mb-1 whitespace-nowrap">
+                                ₹{recPrice.toFixed(2)}
+                              </span>
+                              <div className="w-3.5 h-3.5 rounded-full bg-[#da4e24] border-2 border-white flex items-center justify-center shadow-lg shadow-[#da4e24]/30 animate-pulse relative -bottom-0.5">
+                                <div className="w-1.5 h-1.5 rounded-full bg-white" />
+                              </div>
+                              <span className="text-[8px] text-[#da4e24] uppercase tracking-widest mt-1 font-extrabold font-outfit whitespace-nowrap">AI Price</span>
+                            </div>
+                          </div>
+                        );
+                      })()}
                     </div>
 
                     {/* Split Panel: Signals vs Decision */}

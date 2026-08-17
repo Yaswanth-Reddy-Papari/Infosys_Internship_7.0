@@ -303,10 +303,10 @@ def api_predict_price(payload: PredictInput):
     except HTTPException as he:
         raise he
     except FileNotFoundError as fnf:
-        logger.error(f"Prediction missing model file error: {str(fnf)}")
+        logger.error(f"Prediction missing model file error: {str(fnf)}", exc_info=True)
         raise HTTPException(status_code=400, detail="A required machine learning model file could not be found.")
     except Exception as e:
-        logger.error(f"Prediction execution failed: {str(e)}")
+        logger.exception(f"PREDICTION FAILED | exception_type={type(e).__name__} | error={repr(e)}")
         raise HTTPException(status_code=500, detail="Prediction failed due to an internal execution error.")
 
 @router.get("/download")

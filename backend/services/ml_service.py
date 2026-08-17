@@ -124,6 +124,27 @@ def compute_dataset_hash() -> str:
         print(f"Error computing dataset hash: {str(e)}")
         return ""
 
+def _verify_and_resolve_lfs_pointer(file_path: str) -> None:
+    """Verifies that a binary pickle file is not a Git LFS pointer text file, auto-checkout if needed."""
+    if not os.path.exists(file_path):
+        return
+    try:
+        if os.path.getsize(file_path) < 500:
+            with open(file_path, "rb") as f:
+                head = f.read(50)
+            if head.startswith(b"version https://git-lfs"):
+                print(f"[PricePilot LFS] Detected Git LFS pointer at {file_path}. Resolving LFS pointer...")
+                os.system("git lfs checkout")
+                os.system("git lfs pull")
+                if os.path.getsize(file_path) < 500:
+                    with open(file_path, "rb") as f:
+                        head = f.read(50)
+                    if head.startswith(b"version https://git-lfs"):
+                        raise ValueError(f"Model file '{file_path}' is a Git LFS pointer. Run 'git lfs pull' to download actual ML binary files.")
+    except Exception as e:
+        if "Git LFS pointer" in str(e):
+            raise e
+
 def clear_model_cache():
     """Clears all in-memory caches for trained models and frees RAM."""
     global _loaded_model_name, _loaded_model_obj, _cached_preprocessor_state, _cached_preprocessor_mtime
@@ -152,6 +173,8 @@ def get_cached_model(model_filename: str) -> Any:
             
     if not os.path.exists(path):
         raise FileNotFoundError(f"Model file not found: {model_filename} at {path}")
+
+    _verify_and_resolve_lfs_pointer(path)
         
     with _loaded_models_cache_lock:
         try:
@@ -182,6 +205,8 @@ def load_preprocessor_state() -> dict:
         
     if not os.path.exists(state_path):
         raise FileNotFoundError("Preprocessor state is missing. Train models locally and upload first.")
+
+    _verify_and_resolve_lfs_pointer(state_path)
         
     with _preprocessor_lock:
         try:
